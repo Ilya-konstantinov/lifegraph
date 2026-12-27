@@ -1,0 +1,15 @@
+{
+  "events": {
+    "hold_iterator": {},
+    "call_compact_sync": {"after": ["hold_iterator"]},
+    "detach": {"after": ["call_compact_sync"]},
+    "complete_compaction": {"after": ["detach"]},
+    "return_from_compact": {"after": ["complete_compaction"]},
+    "release_iterator": {"after": ["return_from_compact"]},
+    "delete": {
+      "after": ["release_iterator"],
+      "requires": ["detach", "release_iterator"]
+    }
+  },
+  "order": ["detach", "delete", "complete_compaction"]
+}

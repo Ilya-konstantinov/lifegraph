@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "objects": ["decoder", "renderer", "session", "application"],
+  "before": [["session", "application"]],
+  "regions": {
+    "frame": {"owner": "session", "open_cost": 7}
+  },
+  "resources": {
+    "mesh": {
+      "clients": ["decoder", "renderer"],
+      "retain_cost": 6,
+      "owners": {"session": 5},
+      "regions": {"frame": 1}
+    },
+    "pixels": {
+      "clients": ["renderer"],
+      "retain_cost": 6,
+      "owners": {"application": 5},
+      "regions": {"frame": 1}
+    }
+  }
+}

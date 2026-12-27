@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "resources": {
+    "leveldb::MemTable": {"acquire":"Ref","release":"Unref","initial":0,"destruction":"last_release"},
+    "leveldb::Version": {"acquire":"Ref","release":"Unref","initial":0,"destruction":"last_release"}
+  },
+  "shared_fields": ["leveldb::DBImpl::mem_", "leveldb::DBImpl::imm_", "leveldb::VersionSet::current_"],
+  "callbacks": ["leveldb::Iterator::RegisterCleanup"],
+  "unlock": ["leveldb::port::Mutex::Unlock"]
+}

@@ -1,0 +1,5 @@
+{
+  "builder": {"cleanup":["delete rep_.filter_block","delete rep_"],"conditional":[]},
+  "builder_rep": {"initializer_reads":{"data_block":["options"],"index_block":["index_block_options"]}},
+  "compaction": {"cleanup":["input_version_.Unref"],"conditional":["input_version_.Unref"]}
+}

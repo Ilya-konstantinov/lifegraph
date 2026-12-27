@@ -1,0 +1,9 @@
+{
+  "paths": [
+    [["acquire","container"], ["acquire","reader"], ["acquire","cache"],
+     ["release","container"], ["use","reader"], ["acquire","successor"],
+     ["release","reader"], ["release","cache"], ["release","successor"]]
+  ],
+  "candidates": ["reader","cache"],
+  "weights": {"reader":4,"cache":1}
+}

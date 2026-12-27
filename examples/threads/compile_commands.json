@@ -1,0 +1,4 @@
+[
+  {"directory":".","file":"launch.cpp","arguments":["clang++","-std=c++20","-pthread","-c","launch.cpp"]},
+  {"directory":".","file":"workers.cpp","arguments":["clang++","-std=c++20","-pthread","-c","workers.cpp"]}
+]

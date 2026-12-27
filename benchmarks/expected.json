@@ -1,0 +1,18 @@
+{
+  "leveldb": {
+    "initializer_reads": {
+      "options_": ["internal_comparator_", "internal_filter_policy_"],
+      "owns_info_log_": ["options_"], "owns_cache_": ["options_"],
+      "table_cache_": ["dbname_", "options_"],
+      "background_work_finished_signal_": ["mutex_"],
+      "versions_": ["dbname_", "options_", "table_cache_", "internal_comparator_"]
+    },
+    "cleanup": ["background_work_finished_signal_.Wait", "env_.UnlockFile", "delete versions_", "mem_.Unref", "imm_.Unref", "delete tmp_batch_", "delete log_", "delete logfile_", "delete table_cache_", "delete options_.info_log", "delete options_.block_cache"],
+    "conditional": ["background_work_finished_signal_.Wait", "env_.UnlockFile", "mem_.Unref", "imm_.Unref", "delete options_.info_log", "delete options_.block_cache"]
+  },
+  "spdlog": {
+    "cleanup": ["periodic_flusher_.reset", "loggers_.clear", "default_logger_.reset", "tp_.reset"],
+    "conditional": [],
+    "ownership": ["default_logger_ duplicated in loggers_", "async_msg.worker_ptr strong", "async_logger.thread_pool_ weak"]
+  }
+}

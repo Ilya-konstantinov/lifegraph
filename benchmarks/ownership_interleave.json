@@ -1,0 +1,42 @@
+{
+  "GetApproximateSizes": {
+    "complete": true,
+    "assumptions": [
+      "db_impl.cc 1449–1465. The reader holds db throughout the read of the current version.",
+      "One other thread may replace the version while holding db. The database stays open."
+    ],
+    "initial": ["current"],
+    "remove": ["v"],
+    "threads": {
+      "reader": ["lock db", "acquire current v", "use v", "release v", "unlock db"],
+      "writer": ["lock db", "replace current", "unlock db"]
+    }
+  },
+  "Get": {
+    "complete": true,
+    "assumptions": [
+      "db_impl.cc 1127–1158. On a table miss, the reader accesses the version without holding db.",
+      "A background thread may replace current while holding db. No other owners retain the old version."
+    ],
+    "initial": ["current"],
+    "remove": ["snapshot"],
+    "threads": {
+      "reader": ["lock db", "acquire current snapshot", "unlock db", "use snapshot", "lock db", "release snapshot", "unlock db"],
+      "writer": ["lock db", "replace current", "unlock db"]
+    }
+  },
+  "CompactMemTable": {
+    "complete": true,
+    "assumptions": [
+      "db_impl.cc 518–536, 555–568. Table construction temporarily releases db.",
+      "db_impl.cc 662–699, 152–165. The sole version writer performs this operation. Shutdown waits for it to finish.",
+      "Another reader may temporarily hold the version. This path installs the new version successfully."
+    ],
+    "initial": ["current"],
+    "remove": ["base"],
+    "threads": {
+      "worker": ["lock db", "acquire current base", "unlock db", "lock db", "use base", "release base", "replace current", "unlock db"],
+      "reader": ["lock db", "acquire current view", "use view", "release view", "unlock db"]
+    }
+  }
+}

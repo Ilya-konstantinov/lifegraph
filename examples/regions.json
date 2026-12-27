@@ -1,0 +1,16 @@
+{
+  "events": [
+    {"t":0,  "op":"alloc", "id":"scene",    "size":96,   "align":16},
+    {"t":1,  "op":"alloc", "id":"decode",   "size":4096, "align":64},
+    {"t":2,  "op":"use",   "id":"decode"},
+    {"t":3,  "op":"alloc", "id":"callback", "size":64,   "align":8},
+    {"t":4,  "op":"escape","id":"callback"},
+    {"t":5,  "op":"free",  "id":"decode"},
+    {"t":5,  "op":"alloc", "id":"upload",   "size":3072, "align":128},
+    {"t":6,  "op":"use",   "id":"upload"},
+    {"t":7,  "op":"free",  "id":"upload"},
+    {"t":8,  "op":"free",  "id":"callback"},
+    {"t":9,  "op":"use",   "id":"scene"},
+    {"t":10, "op":"free",  "id":"scene"}
+  ]
+}

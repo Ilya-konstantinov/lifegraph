@@ -1,0 +1,7 @@
+{
+  "anchors": {"client":"media::Recording::encoder","session":"media::Recording::camera"},
+  "model": {
+    "version":1,"objects":["client","session"],"before":[],"regions":{},
+    "resources":{"scratch":{"clients":["client"],"retain_cost":8,"owners":{"session":1},"regions":{}}}
+  }
+}

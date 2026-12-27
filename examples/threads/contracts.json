@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "resources": {
+    "Item": {"initial":1, "acquire":"pin", "release":"drop", "use":["read"], "destruction":"last_release"}
+  },
+  "shared_fields": ["State::current"],
+  "concurrency": {
+    "scope": "closed_joined_pair",
+    "replace": {"State::replace": "State::current"}
+  }
+}

@@ -1,0 +1,13 @@
+# One resource. Initially, only owner holds it.
+# At scope exit, release view, then backup, then owner.
+slots owner backup view
+
+path transfer=0
+  copy view owner
+  use view
+
+path transfer=1
+  copy view owner
+  copy backup owner  # backup keeps the resource alive after clear owner
+  clear owner
+  use view

@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "resources": {
+    "leveldb::MemTable": {
+      "acquire": "Ref",
+      "release": "Unref",
+      "initial": 0,
+      "destruction": "last_release"
+    },
+    "leveldb::Version": {
+      "acquire": "Ref",
+      "release": "Unref",
+      "initial": 0,
+      "destruction": "last_release"
+    }
+  },
+  "shared_fields": [
+    "leveldb::DBImpl::mem_",
+    "leveldb::DBImpl::imm_",
+    "leveldb::VersionSet::current_"
+  ],
+  "callbacks": [
+    "leveldb::Iterator::RegisterCleanup"
+  ],
+  "unlock": [
+    "leveldb::port::Mutex::Unlock"
+  ],
+  "protected": [
+    {
+      "mutex": "leveldb::DBImpl::mutex_",
+      "container": "leveldb::DBImpl::versions_",
+      "getter": "leveldb::VersionSet::current",
+      "resource": "leveldb::Version",
+      "guard": "leveldb::MutexLock::MutexLock",
+      "preserves": [
+        "leveldb::VersionSet::ApproximateOffsetOf",
+        "leveldb::InternalKey::InternalKey",
+        "leveldb::InternalKey::~InternalKey"
+      ],
+      "effects": "exclusive_guard_stable_owner_count_only"
+    }
+  ]
+}

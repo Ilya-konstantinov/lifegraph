@@ -1,0 +1,7 @@
+{
+ "versions": {"cleanup":["current_.Unref","delete descriptor_log_","delete descriptor_file_"],"conditional":[],"cycle":false},
+ "async_msg":{"field":"worker_ptr : shared_ptr <spdlog::async_logger>"},
+ "async_logger":{"field":"thread_pool_ : weak_ptr <spdlog::details::thread_pool>"},
+ "thread_pool":{"cleanup":["threads_[…].join"],"conditional":["threads_[…].join"]},
+ "periodic_worker":{"cleanup":["worker_thread_.join"],"conditional":["worker_thread_.join"]}
+}
