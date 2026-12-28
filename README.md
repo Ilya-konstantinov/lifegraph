@@ -29,6 +29,7 @@ The experimental [C++ core](docs/core.md) follows lifetimes through Clang contro
 ```sh
 LIFEGRAPH_CORE=ON ./build.sh
 ./lifegraph --core --project examples/core
+./lifegraph --core examples/retention.cpp
 ```
 
 ## Explore the examples
@@ -59,6 +60,8 @@ Lean certificates establish claims about the extracted model under its assumptio
 
 | Directory | Contents |
 | --- | --- |
+| [src/app/](src/app/) | Core request orchestration and JSON reporting |
+| [src/graph/](src/graph/) | [Type cycles, logical reachability, storage retention and ownership proposals](docs/core.md#graph-analysis) |
 | [src/core/](src/core/) | Typed CFG, interprocedural execution, ownership constraints and arena placement |
 | [src/frontend/](src/frontend/) | libclang cursor traversal and field types |
 | [src/analysis/](src/analysis/) | Constructor summaries, dependencies, shutdown planning, flow analysis and trace extraction |

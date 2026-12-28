@@ -1,4 +1,6 @@
 #include "lifegraph/core/frontend.hpp"
+#include "fields.hpp"
+#include "snapshot.hpp"
 
 #include <clang/AST/ExprCXX.h>
 #include <clang/Analysis/CFG.h>
@@ -512,7 +514,7 @@ public:
 
 std::vector<Function> extract(const std::string &absoluteSource,
                               const std::vector<std::string> &flags,
-                              const Options &options) {
+                              const Options &options, graph::Facts *facts) {
   auto contents = llvm::MemoryBuffer::getFile(absoluteSource);
   if (!contents)
     throw std::runtime_error("Cannot read " + absoluteSource);
@@ -534,8 +536,11 @@ std::vector<Function> extract(const std::string &absoluteSource,
       if (auto *record = dyn_cast<CXXRecordDecl>(decl);
           record && record->isThisDeclarationADefinition() &&
           !record->isDependentContext() && !record->isLambda() &&
-          !isa<ClassTemplateSpecializationDecl>(record))
+          !isa<ClassTemplateSpecializationDecl>(record)) {
+        if (facts)
+          facts->types.push_back(fields(record, options, absoluteSource));
         self(self, record);
+      }
       auto *fn = dyn_cast<FunctionDecl>(decl);
       if (!fn || !fn->doesThisDeclarationHaveABody() ||
           fn->isDependentContext() ||
@@ -543,6 +548,11 @@ std::vector<Function> extract(const std::string &absoluteSource,
         continue;
       try {
         output.push_back(Lowering(ctx, options, absoluteSource).run(fn));
+        if (facts) {
+          if (auto state =
+                  snapshot(fn, output.back().id, output.back().location))
+            facts->snapshots.push_back(std::move(*state));
+        }
       } catch (const Unsupported &e) {
         throw std::runtime_error(e.why + " in " + absoluteSource);
       }

@@ -6,6 +6,7 @@ ctest --test-dir build/cmake --output-on-failure
 if [[ $(<build/cmake/core-enabled) == 1 ]]; then
     python3 tests/core.py
     python3 tests/domain.py
+    python3 tests/retention.py
 fi
 
 run_tests() {
@@ -25,6 +26,7 @@ if [[ -x .deps/lean-4.12.0-linux/bin/lean ]] || command -v lean >/dev/null; then
     lean=.deps/lean-4.12.0-linux/bin/lean
     if [[ ! -x "$lean" ]]; then lean=lean; fi
     "$lean" formal/Domain.lean
+    "$lean" formal/Reachability.lean
     if [[ $(<build/cmake/core-enabled) == 1 ]]; then
         run_tests core_certificate
     fi

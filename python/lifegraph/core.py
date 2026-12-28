@@ -118,6 +118,33 @@ def display(report):
                 f"[REGION] {row['name']} · {layout['bytes']} B arena"
                 f" · {layout['baseline']} B without reuse"
             )
+    graph = report["graph"]
+    print(
+        f"[GRAPH] types {len(graph['types'])} · pointer SCCs {len(graph['pointer_cycles'])}"
+        f" · ownership SCCs {len(graph['ownership_cycles'])} · snapshots {len(graph['snapshots'])}"
+    )
+    if graph["excluded_types"] or graph["excluded_snapshots"]:
+        print(
+            f"[PARTIAL] Conflicting definitions · types {len(graph['excluded_types'])}"
+            f" · snapshots {len(graph['excluded_snapshots'])}"
+        )
+    for item in graph["repeated_shared_links"]:
+        record = graph["types"][item["type"]]
+        fields = ", ".join(field["label"] for field in item["fields"])
+        print(f"[REVIEW] {record['name']} · recursive shared fields {fields} · {record['location']}")
+    names = {row["id"]: row["name"] for row in rows}
+    for state in graph["snapshots"]:
+        name = names.get(state["function"], state["function"])
+        for key, label in (
+            ("retained", "alive outside roots"),
+            ("survivors", "survive local release"),
+            ("possible_storage_retention", "possible coallocated storage retention"),
+        ):
+            if state[key]:
+                print(f"[REVIEW] {name} · {label} · {', '.join(state[key])}")
+        proposal = state["proposal"]
+        if proposal and proposal["status"] == "REVIEW":
+            print(f"[REVIEW] {name} · {proposal['action']} · {', '.join(proposal['weaken_fields'])}")
     plan = report["plan"]
     borrowed = plan.get("borrowed", [])
     print(f"[PLAN] {plan['status']} · proposed borrows {len(borrowed)}")

@@ -70,3 +70,29 @@ See [Van Horn and Might, sections 2.5 and 4](https://arxiv.org/abs/1105.1743) fo
 In [Herb Sutter's graph example at 45:28](https://www.youtube.com/watch?v=JfmTagWcqoE&t=2728s), a container owns nodes while application links describe paths through the graph. Removing the last path from an application root can leave a node alive in the container. Whether retaining it is intentional depends on the application's reclamation policy. [The discussion at 1:02:57](https://www.youtube.com/watch?v=JfmTagWcqoE&t=3777s) explains why local reference counts alone cannot determine group reachability.
 
 The core checks modeled lifetime obligations. Its backward liveness analysis determines whether a slot may be read before its next write. It does not infer application roots, identify excess retention in arbitrary containers, or determine when an allocator returns storage.
+
+### Graph analysis
+
+Run `./lifegraph --core examples/retention.cpp --json build/retention.json` with a fresh output path. The graph section covers all submitted translation units, even with a CFG entry selected by `--root`. The two analyses share a Clang parse and have different coverage. A graph review can accompany an UNKNOWN function. It never authorizes a CFG edit or a Lean certificate.
+
+* **Extraction.** [Record fields](../src/core/fields.cpp) and [object snapshots](../src/core/snapshot.cpp) produce [plain C++ values](../include/lifegraph/graph/model.hpp). Clang objects stay inside the translation unit. Identical records merge by declaration ID. Conflicting definitions appear in `excluded_types` or `excluded_snapshots`.
+* **Type topology.** [Iterative Kosaraju](../src/graph/analysis.cpp) finds cyclic strongly connected components over all links and again over modeled ownership. By-value members and unique handles count as exclusive ownership. A raw pointer or reference adds a possible access path. Unmodeled manual ownership, custom deleters and aliases can invalidate these assumptions. Recursive types can form acyclic object graphs. Two or more direct shared fields of the same enclosing type appear in `repeated_shared_links` for review, including benign trees.
+* **Instances.** The current extractor takes a snapshot just before local cleanup for simple straight-line, parameterless free functions returning void. It supports zero-argument `make_shared` of arithmetic types and simple aggregates, local copies, direct field stores, `get`, `reset`, weak observers and local vectors of shared pointers with `push_back` and `clear`. Object names identify allocating locals. Branches, unmodeled calls, captures, aliasing constructors and other unsupported effects skip the snapshot. An empty snapshot list gives no evidence about object retention.
+* **Roots.** By default local handles and local vector elements supply possible application roots. Mark one or more local handles with `[[clang::annotate("lifegraph.root")]]` to replace this default. Ownership stays unchanged. Logical traversal follows all modeled links between live nodes, including weak links that could be locked. In `detached`, removing the application link leaves `saved` alive solely through the pool.
+* **Lifetime.** Repeatedly remove nodes without external owners or incoming strong edges from remaining nodes. The stable set is `alive`. Subtracting logical reachability gives `retained`. Repeating with no external owners gives `survivors`, including descendants of cycles. [Reachability.lean](../formal/Reachability.lean) proves that a stable result of these deletion steps is greatest and that strongly reachable nodes and cycles survive pruning. This assumes a fixed graph and excludes destructor effects, concurrency and resurrection.
+* **Storage.** An expired target with a surviving weak observer is recorded in `expired_weak`. For `make_shared`, `possible_storage_retention` flags a potential coallocated block. Actual allocation layout, destruction completion on another thread, allocator behavior and retained bytes are outside the model.
+* **Review.** [Proposal search](../src/graph/rewrite.cpp) groups shared edges by field declaration within one snapshot. It minimizes the number of weakened cycle fields while preserving the pre-exit live set and leaving no survivors after local release. If necessary it tries keeping the survivors under a common external owner until cleanup. Search stops above 12 candidate fields or 100,000 estimated object and edge visits. The checks cover two endpoints only. They do not validate intermediate uses, other functions, callback cancellation, destructor ordering or observable weak-lock failure. Review proposals separately.
+
+### Reproducing the Assimp link check
+
+With Assimp 5.4.3 configured under the benchmark directories, run the following from the project root.
+
+```sh
+./lifegraph --core --project build/public/project-assimp
+clang++ -std=c++20 -Ibuild/public/project-assimp/include \
+  -Ibuild/public/assimp-5.4.3/code -Ibuild/public/assimp-5.4.3/include \
+  benchmarks/assimp_links.cpp -o build/assimp-links
+build/assimp-links
+```
+
+[The independent check](../benchmarks/assimp_links.cpp) constructs reciprocal links in two actual Blender importer types and a control with a raw back link. It measures the remaining strong counts via weak observers after releasing local owners, then breaks the cycle and verifies expiration. It does not import a file or establish that a specific scene creates these links.
