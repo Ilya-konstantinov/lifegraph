@@ -1,0 +1,83 @@
+--- a/include/leveldb/table_builder.h
++++ b/include/leveldb/table_builder.h
+@@ -14,6 +14,7 @@
+ #define STORAGE_LEVELDB_INCLUDE_TABLE_BUILDER_H_
+
+ #include <cstdint>
++#include <memory>
+
+ #include "leveldb/export.h"
+ #include "leveldb/options.h"
+@@ -85,7 +86,7 @@
+   void WriteRawBlock(const Slice& data, CompressionType, BlockHandle* handle);
+
+   struct Rep;
+-  Rep* rep_;
++  std::unique_ptr<Rep> rep_;
+ };
+
+ }  // namespace leveldb
+--- a/table/table_builder.cc
++++ b/table/table_builder.cc
+@@ -72,7 +72,6 @@
+ TableBuilder::~TableBuilder() {
+   assert(rep_->closed);  // Catch errors where caller forgot to call Finish()
+   delete rep_->filter_block;
+-  delete rep_;
+ }
+
+ Status TableBuilder::ChangeOptions(const Options& options) {
+@@ -92,7 +91,7 @@
+ }
+
+ void TableBuilder::Add(const Slice& key, const Slice& value) {
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   assert(!r->closed);
+   if (!ok()) return;
+   if (r->num_entries > 0) {
+@@ -123,7 +122,7 @@
+ }
+
+ void TableBuilder::Flush() {
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   assert(!r->closed);
+   if (!ok()) return;
+   if (r->data_block.empty()) return;
+@@ -144,7 +143,7 @@
+   //    type: uint8
+   //    crc: uint32
+   assert(ok());
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   Slice raw = block->Finish();
+
+   Slice block_contents;
+@@ -176,7 +175,7 @@
+
+ void TableBuilder::WriteRawBlock(const Slice& block_contents,
+                                  CompressionType type, BlockHandle* handle) {
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   handle->set_offset(r->offset);
+   handle->set_size(block_contents.size());
+   r->status = r->file->Append(block_contents);
+@@ -196,7 +195,7 @@
+ Status TableBuilder::status() const { return rep_->status; }
+
+ Status TableBuilder::Finish() {
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   Flush();
+   assert(!r->closed);
+   r->closed = true;
+@@ -253,7 +252,7 @@
+ }
+
+ void TableBuilder::Abandon() {
+-  Rep* r = rep_;
++  Rep* r = rep_.get();
+   assert(!r->closed);
+   r->closed = true;
+ }

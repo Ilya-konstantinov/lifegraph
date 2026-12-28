@@ -9,9 +9,32 @@ if [[ $(<build/cmake/core-enabled) == 1 ]]; then
     python3 tests/domain.py
     python3 tests/retention.py
     python3 tests/heap.py
+    python3 tests/parameters.py
+    python3 tests/copy_audit.py
+    python3 tests/copy_diff.py
+    python3 tests/edit_replay.py
+    python3 tests/get_arguments.py
+    python3 tests/review_safety.py
+    python3 tests/range_copies.py
+    python3 tests/container_owners.py
+    python3 tests/scalar.py
+    python3 tests/semantics.py
+    python3 tests/short_circuit.py
+    python3 tests/predicates.py
+    python3 tests/lifetimes.py
+    python3 tests/lifecycle.py
+    python3 tests/allocation.py
+    python3 tests/destructor_order.py
+    python3 tests/release_plan.py
+    python3 tests/joint.py
+    python3 tests/standard_types.py
+    python3 tests/inheritance.py
+    python3 tests/field_audit.py
+    python3 tests/manual.py
     python3 tests/transfers.py
     python3 tests/field_plan.py
     python3 tests/constructors.py
+    python3 tests/count_cfg.py
     python3 tests/shutdown.py
 fi
 
@@ -32,10 +55,11 @@ if [[ -x .deps/lean-4.12.0-linux/bin/lean ]] || command -v lean >/dev/null; then
     lean=.deps/lean-4.12.0-linux/bin/lean
     if [[ ! -x "$lean" ]]; then lean=lean; fi
     "$lean" formal/Domain.lean
-    "$lean" formal/Reachability.lean
+    "$lean" -o build/Reachability.olean formal/Reachability.lean
+    LEAN_PATH=build "$lean" formal/Retention.lean
     "$lean" formal/Protocol.lean
     if [[ $(<build/cmake/core-enabled) == 1 ]]; then
-        run_tests core_certificate
+        run_tests core_certificate control_certificate count_certificate copy_scope
     fi
     run_tests proofs manual_trace holds ownership ownership_interleave
     run_tests threads minimize ownership_patch

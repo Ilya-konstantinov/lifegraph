@@ -53,11 +53,15 @@ def argument_parser():
         "--architecture-policy", type=Path, help="additional resources bound to member fields"
     )
     parser.add_argument(
-        "--review-diff", type=Path, help="write a new diff containing only verified removals"
+        "--review-diff",
+        type=Path,
+        help="new diff for --synthesize or syntax-checked manual review with --core --copy-site",
     )
     parser.add_argument("--contracts", type=Path, help="JSON ownership contracts for --project")
     parser.add_argument(
-        "--cert-dir", type=Path, help="new certificate directory for --contracts or --synthesize"
+        "--cert-dir",
+        type=Path,
+        help="new certificate directory for --contracts, --assume-stable-copies or --synthesize",
     )
     parser.add_argument(
         "--project", metavar="BUILD", help="index the full compile_commands.json database"
@@ -81,6 +85,18 @@ def argument_parser():
     )
     parser.add_argument(
         "--certificate", type=Path, help="write a self-contained Lean certificate to a new file"
+    )
+    parser.add_argument(
+        "--copy-site",
+        action="append",
+        default=[],
+        metavar="FILE:LINE",
+        help="select a local copy for --core --review-diff, repeatable",
+    )
+    parser.add_argument(
+        "--assume-stable-copies",
+        action="store_true",
+        help="assume each --copy-site has a stable independent owner for scoped CFG checks",
     )
     parser.add_argument("--dot", help="new Graphviz output file")
     parser.add_argument(
@@ -120,6 +136,8 @@ def configure(parser, args, has_flags):
 
         validate(parser, args)
         return
+    if args.copy_site or args.assume_stable_copies:
+        parser.error("--copy-site requires --core")
     if args.jobs is None:
         args.jobs = 2
     os.environ.pop("LIFEGRAPH_EVENTS", None)

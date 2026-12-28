@@ -17,7 +17,7 @@ struct Finding {
   Status status = Status::Unknown;
   std::string reason;
   unsigned paths = 0; // representative terminal states and failures
-  unsigned states = 0, merged = 0, mergedBlocks = 0;
+  unsigned states = 0, merged = 0, mergedBlocks = 0, refined = 0;
   std::size_t maxAlternatives = 0, forgotten = 0;
   std::vector<Observation> observations;
   std::map<Slot, Sites> pointsTo;
@@ -28,6 +28,7 @@ struct Finding {
   std::map<Slot, Sites> controls;
   Sites inputFields, fieldsUsed, sharedStores;
   Sites nonnullSuffices;
+  std::set<MemberOrder> releaseOrders;
 };
 struct FieldPlan {
   Sites weaken, entries, excluded, unresolved;

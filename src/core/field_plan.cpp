@@ -38,8 +38,9 @@ bool equivalent(const Run &prior, const Run &replay, bool raw) {
          replay.finding.pointsTo == prior.finding.pointsTo &&
          replay.finding.controls == prior.finding.controls &&
          replay.finding.fieldsUsed == prior.finding.fieldsUsed &&
-         replay.observable == prior.observable &&
-         replay.returns == prior.returns && (raw || !residual(replay.finding));
+         replay.observable == prior.observable && replay.paths == prior.paths &&
+         replay.consumed == prior.consumed && replay.returns == prior.returns &&
+         (raw || !residual(replay.finding));
 }
 
 // One entry connects all candidate declarations it can access. Disjoint

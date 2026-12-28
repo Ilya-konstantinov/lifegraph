@@ -47,14 +47,16 @@ struct Effects {
   void operator()(const FieldStore &x) const {
     read(x.base);
     read(x.src);
-    if (x.kind == Kind::Unique)
+    if (x.kind == Kind::Unique || x.move)
       write(x.src);
   }
   void operator()(const PoolOp &x) const {
     read(x.pool);
-    if (x.action == PoolAction::Push)
+    if (x.action == PoolAction::Push || x.replaces()) {
       read(x.value);
-    else if (x.action == PoolAction::Back)
+      if (x.move)
+        write(x.value);
+    } else if (x.reads())
       write(x.value);
   }
   void operator()(const Borrow &x) const {

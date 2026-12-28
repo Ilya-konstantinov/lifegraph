@@ -21,6 +21,7 @@ def analyze(*args):
 
 report, rows = analyze("--project", PROJECT)
 assert report["units"] == 2 and not report["skipped"]
+assert report["entry_scope"] == {"root": "", "definitions": len(rows), "selected": len(rows)}
 assert rows["draw"]["status"] == "CONDITIONAL"
 assert rows["branch"]["status"] == "MAYBE" and rows["branch"]["paths"] == 2
 assert sorted(x["live"] for x in rows["branch"]["observations"]) == [False, True]
@@ -37,6 +38,7 @@ joined, entry = analyze(
     PROJECT / "client.cpp", "--with-tu", PROJECT / "library.cpp", "--root", "preview"
 )
 assert entry["preview"]["status"] == "LIVE" and joined["plan"]["replayed"]
+assert joined["entry_scope"] == {"root": "preview", "selected": 1, "definitions": len(rows)}
 
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / "values.cpp"
@@ -49,18 +51,19 @@ void observe(Image*);
 void noop() {}
 void forward_void() { return noop(); }
 void opaque() { auto p = std::make_shared<Image>(); auto q = p; observe(q.get()); }
-void diamonds(bool flag) {
+void diamonds(bool f1, bool f2, bool f3, bool f4, bool f5,
+              bool f6, bool f7, bool f8, bool f9, bool f10) {
   auto p = new int(0);
-  if(flag) *p=1;
-  if(flag) *p=2;
-  if(flag) *p=3;
-  if(flag) *p=4;
-  if(flag) *p=5;
-  if(flag) *p=6;
-  if(flag) *p=7;
-  if(flag) *p=8;
-  if(flag) *p=9;
-  if(flag) *p=10;
+  if(f1) *p=1;
+  if(f2) *p=2;
+  if(f3) *p=3;
+  if(f4) *p=4;
+  if(f5) *p=5;
+  if(f6) *p=6;
+  if(f7) *p=7;
+  if(f8) *p=8;
+  if(f9) *p=9;
+  if(f10) *p=10;
   delete p;
 }
 void repeat(bool again) {

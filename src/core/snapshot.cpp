@@ -31,7 +31,8 @@ graph::Snapshot snapshot(const Function &f, const std::map<Slot, Value> &slots,
     return it->second;
   };
   auto handle = [&](const Value &v, bool root) {
-    if ((v.kind == Kind::Shared || v.kind == Kind::Unique) &&
+    if ((v.kind == Kind::Shared || v.kind == Kind::Unique ||
+         v.kind == Kind::Local) &&
         !v.control().empty())
       snap.owners.push_back(label(v.control()));
     if (v.kind == Kind::Weak && !v.control().empty())

@@ -12,12 +12,13 @@ void collect(const Function &f, std::map<std::string, std::string> &labels) {
   std::map<Slot, std::string> copies;
   for (const auto &[_, block] : f.blocks) {
     for (const auto &ins : block.instructions) {
+      auto copy = copyDestination(ins.op);
+      if (!copy.empty() && !copies.emplace(copy, ins.location).second)
+        pinned.insert(copy);
       std::visit(
           [&](const auto &op) {
             using T = std::decay_t<decltype(op)>;
             if constexpr (std::is_same_v<T, Acquire>) {
-              if (!copies.emplace(op.dst, ins.location).second)
-                pinned.insert(op.dst);
               pinned.insert(op.src);
             } else if constexpr (std::is_same_v<T, Transfer> ||
                                  std::is_same_v<T, Weaken> ||
@@ -29,14 +30,14 @@ void collect(const Function &f, std::map<std::string, std::string> &labels) {
               pinned.insert(op.owner);
               pinned.insert(op.target);
             } else if constexpr (std::is_same_v<T, FieldLoad>) {
-              pinned.insert(op.dst);
-              pinned.insert(op.base);
+              if (copy.empty())
+                pinned.insert(op.dst);
             } else if constexpr (std::is_same_v<T, FieldStore>) {
-              pinned.insert(op.base);
               pinned.insert(op.src);
             } else if constexpr (std::is_same_v<T, PoolOp>) {
               pinned.insert(op.pool);
-              pinned.insert(op.value);
+              if (!op.reads())
+                pinned.insert(op.value);
             } else if constexpr (std::is_same_v<T, Call>) {
               pinned.insert(op.dst);
               pinned.insert(op.args.begin(), op.args.end());
@@ -52,8 +53,8 @@ void collect(const Function &f, std::map<std::string, std::string> &labels) {
   }
   for (const auto &[s, location] : copies) {
     const auto &v = f.slots.at(s);
-    if (!pinned.contains(s) && v.kind == Kind::Shared && !v.name.empty() &&
-        v.name.front() != '<')
+    if (!pinned.contains(s) && !v.observesType && v.kind == Kind::Shared &&
+        !v.name.empty() && v.name.front() != '<')
       labels[detail::site(f, s)] = f.name + "::" + v.name + " at " + location;
   }
 }
@@ -127,7 +128,9 @@ Result analyze(const Program &program, const std::string &root) {
     if (!complete(after.finding.status) ||
         after.finding.paths != before.finding.paths ||
         after.finding.observations != before.finding.observations ||
-        after.timeline != before.timeline || after.reached != before.reached) {
+        after.timeline != before.timeline || after.reached != before.reached ||
+        after.paths != before.paths || after.consumed != before.consumed ||
+        after.returns != before.returns) {
       result.reason = "Lifetime replay failed for " + entry->name;
       return result;
     }

@@ -1,5 +1,10 @@
 #include "lifegraph/graph/report.hpp"
+#include "../core/joint.hpp"
+#include "../core/lifecycle.hpp"
+#include "../core/release_plan.hpp"
 #include "lifegraph/core/link.hpp"
+#include "lifegraph/core/liveness.hpp"
+#include "lifegraph/graph/retention.hpp"
 #include "report.hpp"
 namespace lifegraph::app {
 
@@ -42,11 +47,15 @@ Json report(const Program &p, const Result &result) {
                     {"states", finding.states},
                     {"merged", finding.merged},
                     {"merged_blocks", finding.mergedBlocks},
+                    {"refined_branches", finding.refined},
                     {"max_alternatives", finding.maxAlternatives},
                     {"forgotten", finding.forgotten},
                     {"observations", observations},
                     {"points_to", finding.pointsTo}});
     auto &row = rows.back();
+    row["control_classes"] = Json::array();
+    for (auto [block, representative] : controlClasses(fn))
+      row["control_classes"].push_back({block, representative});
     row["controls"] = finding.controls;
     row["input_fields"] = finding.inputFields;
     row["nonnull_suffices"] = finding.nonnullSuffices;
@@ -92,7 +101,7 @@ Json report(const Program &p, const Result &result) {
   Json functions = Json::array();
   for (const auto &[_, f] : p.functions)
     functions.push_back(encode(f));
-  auto encodePlan = [](const FieldPlan &fp, const std::string &key) {
+  auto encodePlan = [&](const FieldPlan &fp, const std::string &key) {
     Json fields = {{"status", fp.weaken.empty() ? "UNKNOWN" : "REVIEW"},
                    {key, fp.weaken},
                    {"reason", fp.reason},
@@ -102,9 +111,47 @@ Json report(const Program &p, const Result &result) {
                    {"unresolved", fp.unresolved},
                    {"blocked", fp.blocked},
                    {"rejected_entry", fp.witness}};
+    Json checks = Json::array();
+    const auto kind =
+        key == "borrow" ? graph::Relation::Borrow : graph::Relation::Weak;
+    for (const auto &id : fp.entries) {
+      for (const auto &s : result.findings.at(id).snapshots) {
+        Sites present;
+        for (const auto &edge : s.edges)
+          if (edge.relation == graph::Relation::Shared &&
+              fp.weaken.contains(edge.location))
+            present.insert(edge.location);
+        if (present.empty())
+          continue;
+        const auto check = graph::checkRetention(s, present, kind);
+        for (const auto &[field, info] : check.fields) {
+          Json row = {
+              {"function", id},
+              {"field", field},
+              {"instances", info.instances},
+              {"unchanged_live_set", check.aliveBefore == check.aliveAfter},
+              {"survivors", check.survivors},
+              {"witness", nullptr}};
+          if (info.witness) {
+            const auto &w = *info.witness;
+            row["witness"] = {{"held", w.held},
+                              {"alive", w.alive},
+                              {"source", w.edge.source},
+                              {"target", w.edge.target},
+                              {"outcome", key == "borrow" ? "expired_borrow"
+                                                          : "lock_expires"}};
+          }
+          checks.push_back(std::move(row));
+        }
+      }
+    }
+    fields["external_owners"] = std::move(checks);
     return fields;
   };
   return {{"schema", "lifegraph.core.v1"},
+          {"joint_plan", jointReport(p, result)},
+          {"lifecycle", lifecycleReport(p, result)},
+          {"release_plan", releasePlan(p, result)},
           {"field_plan", encodePlan(result.fieldPlan, "weaken")},
           {"borrow_plan", encodePlan(result.borrowPlan, "borrow")},
           {"ir", std::move(functions)},

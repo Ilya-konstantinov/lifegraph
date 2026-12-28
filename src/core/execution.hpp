@@ -14,11 +14,13 @@ struct Run {
   std::vector<Checkpoint> timeline;
   Sites reached;
   std::vector<Checkpoint> observable;
-  std::vector<domain::Value> returns;
+  std::vector<domain::Value> returns, consumed;
+  std::vector<std::string> paths;
 };
 std::string site(const Function &, const Slot &);
 struct Policy {
   Sites weakFields = {}, nonnull = {}, rawFields = {};
+  std::map<MemberOrder, MemberOrder> releaseOrders = {};
 };
 Run execute(const Program &, const Function &, const Sites &candidates,
             const Sites &borrowed, const Policy &policy = {});

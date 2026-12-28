@@ -24,17 +24,40 @@ Use a new path for each output file. Run `./lifegraph --help` for the full CLI.
 
 ## Typed ownership core
 
-The experimental [C++ core](docs/core.md) follows lifetimes through Clang control-flow graphs, checks simultaneous ownership changes and proposes storage reuse. It requires the LLVM and Clang C++ development files. The existing analysis modes remain available.
+The [C++ core](docs/core.md) follows object lifetimes through Clang control-flow graphs across translation units. It models owners, observers, transfers, allocation, destruction and selected container operations. The experimental mode requires the LLVM and Clang C++ development files. The existing analysis modes remain available.
 
 ```sh
 LIFEGRAPH_CORE=ON ./build.sh
 ./lifegraph --core --project examples/core
+./lifegraph --core examples/core_release.cpp
 ./lifegraph --core examples/retention.cpp
 ./lifegraph --core examples/shutdown.cpp
 ./lifegraph --protocol examples/protocol.json
 ```
 
 The [shutdown example](docs/protocol.md) deliberately permits releasing a field while a callback is active. The last command prints a counterexample and exits with code 1. The retention example shows ownership cycles, release layers and alternative field changes. Check each plan's entry coverage and assumptions before changing source code.
+
+### Review a source change
+
+Choose the local copy in [preview](examples/core/client.cpp). Lifegraph checks the selected edit in memory with the original build flags and writes a unified diff. The input files stay unchanged.
+
+```sh
+./lifegraph --core --project examples/core \
+  --copy-site examples/core/client.cpp:5 \
+  --review-diff build/preview.diff --json build/preview.json
+git apply --check build/preview.diff
+```
+
+See [copy review](docs/copy_audit.md) for the distinction between parsing a patch, replaying lifetimes and checking a conditional count certificate. For the deletion example, the [release planner](docs/release_order.md) recommends releasing the writer before the sink. It checks other modeled clients of the same fields.
+
+### Findings on public projects
+
+| Case | What the check establishes |
+| --- | --- |
+| [LevelDB 1.23](docs/count_cfg.md) | Under an explicit lock and stable-owner contract, remove a matching `Ref` and `Unref` in `GetApproximateSizes`. Removing a required helper contract withdraws the suggestion. |
+| [Assimp Blender](docs/assimp_material.md) | Two temporary material owners have individual conditional certificates. Instrumented and uninstrumented imports check the proposed changes. |
+| [Assimp DXF](docs/assimp_dxf.md) | A range reference avoids a converting copy in a logging loop. A null-logger control never visits the loop. |
+| [Assimp object links](docs/assimp.md) | A converter fixture retains a reciprocal list after cleanup. Keeping a separate tail owner distinguishes a weak back link from a raw pointer. |
 
 ## Explore the examples
 
@@ -56,6 +79,10 @@ Lean certificates establish claims about the extracted model under its assumptio
 
 ## Documentation
 
+- [Typed core](docs/core.md) explains the model, branch handling, coverage and budgets.
+- [Joint replay](docs/joint.md) and [external owners](docs/retention.md) explain combinations of local and field edits.
+- [Lifecycle](docs/lifecycle.md) and [standard types](docs/standard_types.md) document supported construction, cleanup and borrowing.
+- [Count certificates](docs/count_certificate.md) and [control classes](docs/control.md) describe what Lean verifies.
 - [User guide](docs/guide.md) covers project indexing, output, shutdown stages, tracing and Lean checks.
 - [Plan synthesis](docs/synthesis.md) explains the memory IR, ownership choices, storage regions and proof boundaries.
 - [Ownership contracts](docs/ownership.md) covers custom handles, concurrency, profiling and review patches.

@@ -41,9 +41,18 @@ struct Position {
 };
 using Control = std::vector<Position>;
 
+struct Predicate {
+  std::string symbol;
+  std::optional<bool> truth = {};
+  auto operator<=>(const Predicate &) const = default;
+};
+using Predicates = std::map<Slot, Predicate>;
+
 struct Environment {
   std::map<Slot, Value> slots;
   Value result;
+  Object finalizing = {};
+  Predicates predicates = {};
   auto operator<=>(const Environment &) const = default;
 };
 struct Memory {

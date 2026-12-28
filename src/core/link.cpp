@@ -20,6 +20,8 @@ const char *kindName(Kind kind) {
     return "raw";
   case Kind::Pool:
     return "pool";
+  case Kind::Local:
+    return "local";
   case Kind::Scalar:
     return "scalar";
   case Kind::Void:
@@ -38,16 +40,30 @@ const char *actionName(PoolAction action) {
     return "pop";
   case PoolAction::Back:
     return "back";
+  case PoolAction::At:
+    return "at";
+  case PoolAction::Replace:
+    return "replace";
+  case PoolAction::ReplaceBack:
+    return "replace_back";
   }
   throw std::invalid_argument("Invalid IR pool action");
 }
 
 struct EncodeOperation {
   Json operator()(const Allocate &op) const {
+    Json order = Json::array();
+    for (const auto &[field, kind] : op.memberOrder)
+      order.push_back({field, kindName(kind)});
     return {{"op", "allocate"},
             {"dst", op.dst},
             {"size", op.size},
-            {"alignment", op.alignment}};
+            {"alignment", op.alignment},
+            {"array", op.array},
+            {"separate", op.separate},
+            {"initialized", op.initialized},
+            {"member_order", std::move(order)},
+            {"finalizer", op.finalizer}};
   }
   Json operator()(const Acquire &op) const {
     return {{"op", "acquire"}, {"dst", op.dst}, {"src", op.src}};
@@ -65,24 +81,23 @@ struct EncodeOperation {
             {"target", op.target}};
   }
   Json operator()(const FieldLoad &op) const {
-    return {{"op", "field_load"},
-            {"dst", op.dst},
-            {"base", op.base},
-            {"field", op.field},
-            {"stored", kindName(op.stored)}};
+    return {{"op", "field_load"}, {"dst", op.dst},
+            {"base", op.base},    {"field", op.field},
+            {"move", op.move},    {"stored", kindName(op.stored)}};
   }
   Json operator()(const FieldStore &op) const {
-    return {{"op", "field_store"},
-            {"base", op.base},
-            {"field", op.field},
-            {"src", op.src},
+    return {{"op", "field_store"},      {"base", op.base},
+            {"field", op.field},        {"src", op.src},
+            {"move", op.move},          {"cleanup", op.cleanup},
             {"kind", kindName(op.kind)}};
   }
   Json operator()(const PoolOp &op) const {
     return {{"op", "pool"},
             {"pool", op.pool},
             {"action", actionName(op.action)},
-            {"value", op.value}};
+            {"value", op.value},
+            {"index", op.index},
+            {"move", op.move}};
   }
   Json operator()(const Borrow &op) const {
     return {{"op", "borrow"},
@@ -94,10 +109,13 @@ struct EncodeOperation {
     return {{"op", "transfer"}, {"dst", op.dst}, {"src", op.src}};
   }
   Json operator()(const Release &op) const {
-    return {{"op", "release"}, {"slot", op.slot}, {"automatic", op.automatic}};
+    return {{"op", "release"},
+            {"slot", op.slot},
+            {"automatic", op.automatic},
+            {"uninitialized", op.uninitialized}};
   }
   Json operator()(const Destroy &op) const {
-    return {{"op", "destroy"}, {"slot", op.slot}};
+    return {{"op", "destroy"}, {"slot", op.slot}, {"array", op.array}};
   }
   Json operator()(const Access &op) const {
     return {{"op", "access"}, {"slot", op.slot}};
@@ -106,7 +124,9 @@ struct EncodeOperation {
     return {{"op", "call"},
             {"callee", op.callee},
             {"dst", op.dst},
-            {"args", op.args}};
+            {"args", op.args},
+            {"bool_args", op.boolArgs},
+            {"skip_null", op.skipNull}};
   }
   Json operator()(const Return &op) const {
     return {{"op", "return"}, {"src", op.src}};
@@ -158,6 +178,8 @@ struct Validator {
       slot(op.src);
     if (op.field.empty() || op.kind == Kind::Void)
       reject("invalid field store");
+    if (op.cleanup && (!op.src.empty() || op.move))
+      reject("invalid cleanup effect");
     kindName(op.kind);
   }
   void operator()(const PoolOp &op) const {
@@ -165,12 +187,16 @@ struct Validator {
     if (fn.slots.at(op.pool).kind != Kind::Pool)
       reject("expected pool slot");
     actionName(op.action);
-    if (op.action == PoolAction::Push || op.action == PoolAction::Back) {
+    if (op.reads() || op.action == PoolAction::Push ||
+        (op.replaces() && !op.value.empty())) {
       slot(op.value);
-      if (fn.slots.at(op.value).kind != Kind::Shared)
-        reject("expected shared pool value");
+      auto k = fn.slots.at(op.value).kind;
+      if (k != Kind::Shared && !(op.reads() && k == Kind::Raw))
+        reject("invalid pool value");
     } else if (!op.value.empty())
       reject("unexpected pool value");
+    if (op.move && (op.reads() || op.value.empty()))
+      reject("invalid pool move");
   }
   void operator()(const Borrow &op) const {
     slot(op.dst);
@@ -188,6 +214,9 @@ struct Validator {
       reject("empty callee ID");
     if (!op.dst.empty())
       slot(op.dst);
+    for (const auto &[index, _] : op.boolArgs)
+      if (index >= op.args.size() || !op.args[index].empty())
+        reject("invalid Boolean argument");
     // Empty arguments preserve the position of untracked scalar values.
     for (const auto &arg : op.args)
       if (!arg.empty())
@@ -209,6 +238,8 @@ struct Validator {
     for (const auto &[id, var] : fn.slots) {
       if (id.empty() || var.kind == Kind::Void)
         reject("invalid slot '" + id + "'");
+      if (var.invariantBool && (var.kind != Kind::Scalar || var.reference))
+        reject("invalid immutable Boolean");
       kindName(var.kind);
     }
     std::set<Slot> seen;
@@ -222,8 +253,7 @@ struct Validator {
     // Check unreachable blocks too. Cycles are valid graphs even when the
     // analysis cannot finish interpreting them within its budget.
     for (const auto &[id, block] : fn.blocks) {
-      if (block.successors.size() > 2 ||
-          (!block.condition.empty() && block.successors.size() != 2))
+      if (!block.condition.empty() && block.successors.size() != 2)
         reject("invalid branch in block " + std::to_string(id));
       if (!block.condition.empty())
         slot(block.condition);
@@ -243,6 +273,9 @@ nlohmann::json encode(const Function &function) {
   for (const auto &[id, variable] : function.slots)
     slots[id] = {{"name", variable.name},
                  {"kind", kindName(variable.kind)},
+                 {"reference", variable.reference},
+                 {"observes_type", variable.observesType},
+                 {"invariant_bool", variable.invariantBool},
                  {"root", variable.root}};
 
   Json blocks = Json::array();
@@ -262,13 +295,17 @@ nlohmann::json encode(const Function &function) {
           {"name", function.name},
           {"location", function.location},
           {"result", kindName(function.result)},
+          {"record", function.record},
+          {"constructing", function.constructing},
+          {"destroying", function.destroying},
           {"params", function.params},
           {"entry", function.entry},
           {"slots", std::move(slots)},
           {"blocks", std::move(blocks)}};
 }
 
-void linkInto(Program &program, std::vector<Function> definitions) {
+void linkInto(Program &program, std::vector<Function> definitions,
+              ConflictPolicy policy) {
   for (auto &fn : definitions) {
     Validator{fn}.validate();
     const auto id = fn.id;
@@ -276,8 +313,33 @@ void linkInto(Program &program, std::vector<Function> definitions) {
         program.functions.try_emplace(id, std::move(fn));
     // try_emplace leaves fn intact on a duplicate. Compare the entire exported
     // definition, including source sites used to identify proposed rewrites.
-    if (!inserted && encode(existing->second) != encode(fn))
+    if (inserted)
+      continue;
+    auto &prior = existing->second;
+    if (program.conflicts.contains(id) && prior.location == fn.location)
+      continue;
+    if (encode(prior) == encode(fn))
+      continue;
+    if (policy == ConflictPolicy::Reject || prior.location.empty() ||
+        prior.location != fn.location)
       throw std::invalid_argument("Conflicting IR definitions for " + id);
+    // Neither lowering can stand in for the other. Replace the whole
+    // body, including optimization sites, with an explicit barrier.
+    program.conflicts.insert(id);
+    Function unknown;
+    unknown.id = id;
+    unknown.name = prior.name;
+    unknown.location = prior.location;
+    if (prior.record == fn.record && prior.constructing == fn.constructing &&
+        prior.destroying == fn.destroying) {
+      unknown.record = prior.record;
+      unknown.constructing = prior.constructing;
+      unknown.destroying = prior.destroying;
+    }
+    unknown.blocks[0].instructions.push_back(
+        {prior.location,
+         UnknownEffect{"conflicting translation-unit definitions"}});
+    prior = std::move(unknown);
   }
 }
 

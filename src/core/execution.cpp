@@ -1,4 +1,5 @@
 #include "execution.hpp"
+#include "finalization.hpp"
 #include "lifegraph/core/liveness.hpp"
 #include "lifegraph/graph/prune.hpp"
 #include "snapshot.hpp"
@@ -29,6 +30,8 @@ struct Frame {
   std::size_t pathBase = 0;
   Slot destination;
   Value result;
+  Object finalizing;
+  Predicates predicates;
   explicit Frame(const Function &f) : fn(&f), block(f.entry) {}
   Kind kind(const Slot &s) const { return fn->slots.at(s).kind; }
   Value read(const Slot &s) const {
@@ -41,7 +44,7 @@ struct State {
   Objects manual, external;
   Fields fields;
   bool touched = false;
-  std::optional<graph::Snapshot> beforeCleanup;
+  bool finalCleanup = false;
   std::vector<std::string> path;
   unsigned allocations = 0;
   Frame &frame() { return stack.back(); }
@@ -66,6 +69,38 @@ bool cyclic(const Function &f, BlockId start) {
   return false;
 }
 
+// Identify the suffix whose only remaining effects are automatic releases.
+// An inner scope followed by user code is still observable. Follow only
+// unbranched paths to an exit, never cross a control-flow cycle.
+std::map<BlockId, std::size_t> cleanupSuffix(const Function &f) {
+  std::map<BlockId, std::vector<BlockId>> predecessors;
+  std::vector<BlockId> todo;
+  for (const auto &[id, block] : f.blocks) {
+    if (block.successors.empty())
+      todo.push_back(id);
+    else if (block.successors.size() == 1)
+      predecessors[block.successors.front()].push_back(id);
+  }
+  std::map<BlockId, std::size_t> suffix;
+  while (!todo.empty()) {
+    auto id = todo.back();
+    todo.pop_back();
+    auto &code = f.blocks.at(id).instructions;
+    auto first = code.size();
+    while (first) {
+      auto *release = std::get_if<Release>(&code[first - 1].op);
+      if (!release || !release->automatic)
+        break;
+      --first;
+    }
+    suffix.emplace(id, first);
+    if (!first)
+      for (auto pred : predecessors[id])
+        todo.push_back(pred);
+  }
+  return suffix;
+}
+
 class Engine {
   const Program &program;
   const Sites &candidates, &borrowed;
@@ -79,9 +114,12 @@ class Engine {
   std::map<const Function *, LiveSlots> liveness;
   std::map<const Function *, std::map<BlockId, BlockId>> classes;
   std::map<BlockId, bool> repeats;
+  std::map<BlockId, std::size_t> finalReleases;
   std::size_t stateCells = 0;
   std::map<std::string, std::string> names;
-  std::set<std::string> coallocated;
+  std::set<std::string> coallocated, arrays, initialized;
+  std::map<std::string, std::string> finalizers;
+  std::map<std::string, Function> memberCleanups;
 
   bool discover(State &s) {
     auto &active = s.frame();
@@ -104,17 +142,21 @@ class Engine {
                  !needed.contains(binding.first);
         });
 
+    std::erase_if(active.predicates, [&](const auto &binding) {
+      return !needed.contains(binding.first);
+    });
+
     Control control;
     Memory heap{{}, s.manual, s.external, s.fields};
     for (const auto &[_, members] : s.fields)
       stateCells += 1 + members.size();
     stateCells += s.manual.size() + s.external.size();
     for (const auto &f : s.stack) {
-      stateCells += 1 + f.values.size();
+      stateCells += 1 + f.values.size() + f.predicates.size();
       require(stateCells <= 100000, "state budget");
       control.push_back(
           {f.fn->id, classes.at(f.fn).at(f.block), f.next, f.destination});
-      heap.frames.push_back({f.values, f.result});
+      heap.frames.push_back({f.values, f.result, f.finalizing, f.predicates});
     }
     auto &domain = reached[control];
     auto change = domain.join(std::move(heap));
@@ -135,7 +177,8 @@ class Engine {
     fixed.insert(s.external.begin(), s.external.end());
     std::map<Object, Sites> optional;
     auto visit = [&](const Value &v) {
-      if (v.control().empty() || (!owner(v.kind) && v.kind != Kind::Pool))
+      if (v.control().empty() ||
+          (!owner(v.kind) && v.kind != Kind::Pool && v.kind != Kind::Local))
         return;
       if (v.candidate.empty())
         fixed.insert(v.control());
@@ -146,15 +189,13 @@ class Engine {
       for (const auto &[_, v] : f.values)
         visit(v);
       visit(f.result);
+      if (!f.finalizing.empty())
+        fixed.insert(f.finalizing);
     }
-    for (const auto &[obj, sites] : optional) {
-      if (record && !fixed.contains(obj))
-        out.requirements.insert(sites);
-      fixed.insert(obj);
-    }
-    if (s.fields.empty())
-      return fixed;
-    Objects objects = fixed;
+    Objects owners = fixed;
+    for (const auto &[obj, _] : optional)
+      owners.insert(obj);
+    Objects objects = owners;
     std::map<Object, std::vector<Object>> edges;
     for (const auto &[obj, members] : s.fields) {
       objects.insert(obj);
@@ -165,10 +206,70 @@ class Engine {
         edges[obj].push_back(v.control());
       }
     }
-    return graph::supported(std::move(objects), edges, fixed);
+    auto alive = edges.empty()
+                     ? std::move(owners)
+                     : graph::supported(std::move(objects), edges, owners);
+    if (record && !optional.empty()) {
+      // A live predecessor supplies a fixed reference for this checkpoint.
+      // Requiring coverage of the remaining vertices makes the original
+      // live set a post-fixed point after the simultaneous replacements.
+      for (const auto &[source, targets] : edges)
+        if (alive.contains(source))
+          fixed.insert(targets.begin(), targets.end());
+      for (const auto &[obj, sites] : optional)
+        if (!fixed.contains(obj))
+          out.requirements.insert(sites);
+    }
+    return alive;
   }
+  bool promotable(const State &s, const Object &object) {
+    for (const auto &frame : s.stack)
+      if (!object.empty() && frame.finalizing == object)
+        return false;
+    return live(s).contains(object);
+  }
+
+  void finalize(State &s, const Object &object) {
+    require(!s.stack.empty() && s.stack.size() < 16,
+            "destructor call depth budget");
+    const Function *target = nullptr;
+    if (auto d = finalizers.find(object.site); d != finalizers.end()) {
+      auto it = program.functions.find(d->second);
+      require(it != program.functions.end() &&
+                  !program.conflicts.contains(d->second),
+              "missing or conflicting destructor: " + d->second);
+      target = &it->second;
+    } else {
+      auto it = memberCleanups.find(object.site);
+      require(it != memberCleanups.end(), "missing member release order");
+      target = &it->second;
+    }
+    const auto &fn = *target;
+    const auto &id = fn.id;
+    require(fn.destroying && fn.params.size() == 1 &&
+                fn.slots.at(fn.params.front()).kind == Kind::Raw,
+            "unsupported destructor signature");
+    Frame child(fn);
+    child.finalizing = object;
+    child.values[fn.params.front()] = {object, Kind::Raw, {}};
+    child.pathBase = s.path.size();
+    out.paths.push_back("finalize " + id + " " + object.label());
+    s.path.push_back(fn.name);
+    s.stack.push_back(std::move(child));
+  }
+
   void checkpoint(State &s) {
     auto objects = live(s, true);
+    if (!finalizers.empty()) {
+      auto todo = pendingFinalizers(s.fields, objects, finalizers);
+      // A bulk operation without a known order cannot select between
+      // independent destructors that could observe one another.
+      require(todo.size() <= 1, "ambiguous destructor order");
+      if (!todo.empty()) {
+        finalize(s, *todo.begin());
+        objects = live(s, true);
+      }
+    }
     std::erase_if(s.fields, [&](const auto &item) {
       return !objects.contains(item.first);
     });
@@ -206,7 +307,7 @@ class Engine {
   }
   void apply(State &s, const Allocate &x) {
     auto k = s.frame().kind(x.dst);
-    require(owner(k) || k == Kind::Raw || k == Kind::Pool,
+    require(owner(k) || k == Kind::Raw || k == Kind::Pool || k == Kind::Local,
             "allocation destination");
     const auto &f = s.frame();
     auto origin =
@@ -214,8 +315,12 @@ class Engine {
         site(*f.fn, std::to_string(f.block) + "." + std::to_string(f.next));
     Object id{origin, ++s.allocations};
     names[origin] = f.fn->slots.at(x.dst).name;
-    if (k == Kind::Shared)
+    if (k == Kind::Shared && !x.separate)
       coallocated.insert(origin);
+    if (x.array)
+      arrays.insert(origin);
+    if (x.initialized)
+      initialized.insert(origin);
     if (k == Kind::Raw) {
       if (s.stack.size() == 1 && x.size && x.alignment &&
           f.fn->result != Kind::Raw) {
@@ -232,47 +337,77 @@ class Engine {
       }
       s.manual.insert(id);
     }
+    if (!x.memberOrder.empty() && !memberCleanups.contains(origin))
+      memberCleanups.emplace(origin, memberCleanup(origin, x.memberOrder));
+    if (!x.finalizer.empty()) {
+      require(owner(k) && !x.array, "unsupported allocation finalizer");
+      finalizers[origin] = x.finalizer;
+      s.fields.try_emplace(id);
+    }
     write(s, x.dst, {id, k, {}});
   }
+  void load(State &s, const Slot &dst, Value v) {
+    if (v.kind == Kind::Shared) {
+      auto key = site(*s.frame().fn, dst);
+      v.candidate.clear();
+      if (candidates.contains(key)) {
+        out.reached.insert(key);
+        if (borrowed.contains(key))
+          v = {v.object, Kind::Raw, {}, std::nullopt, v.member};
+        else
+          v.candidate = key;
+      }
+    }
+    write(s, dst, std::move(v));
+  }
+
   void apply(State &s, const Acquire &x) {
     auto v = s.frame().read(x.src);
     require(v.kind == Kind::Shared && s.frame().kind(x.dst) == Kind::Shared,
             "non-shared acquisition");
-    auto key = site(*s.frame().fn, x.dst);
-    v.candidate.clear();
-    if (candidates.contains(key)) {
-      out.reached.insert(key);
-      if (borrowed.contains(key))
-        v.kind = Kind::Raw;
-      else
-        v.candidate = key;
-    }
-    write(s, x.dst, std::move(v));
+    load(s, x.dst, std::move(v));
   }
   void apply(State &s, const PoolOp &x) {
     auto pool = s.frame().read(x.pool);
     require(pool.kind == Kind::Pool && !pool.object.empty(), "invalid pool");
     auto &elements = s.fields[pool.object];
     s.touched = true;
-    if (x.action == PoolAction::Push) {
-      auto value = s.frame().read(x.value);
+    if (x.action == PoolAction::Clear) {
+      elements.clear();
+      return;
+    }
+    const bool push = x.action == PoolAction::Push;
+    const bool indexed =
+        x.action == PoolAction::At || x.action == PoolAction::Replace;
+    if (!push) {
+      bool ok = indexed ? x.index < elements.size() : !elements.empty();
+      observe(s, pool.object, "pool element", ok);
+      if (!ok)
+        return;
+    }
+    auto index =
+        push ? elements.size() : (indexed ? x.index : elements.size() - 1);
+    auto key = std::to_string(index);
+    if (push || x.replaces()) {
+      Value value{{}, Kind::Shared, {}};
+      if (!x.value.empty())
+        value = s.frame().read(x.value);
       require(value.kind == Kind::Shared, "invalid pool element");
       value.candidate.clear();
-      elements.emplace(std::to_string(elements.size()), std::move(value));
-    } else if (x.action == PoolAction::Clear)
-      elements.clear();
-    else {
-      observe(s, pool.object, "pool element", !elements.empty());
-      if (elements.empty())
-        return;
-      auto key = std::to_string(elements.size() - 1);
-      if (x.action == PoolAction::Pop)
-        elements.erase(key);
-      else {
-        require(s.frame().kind(x.value) == Kind::Shared,
-                "invalid pool destination");
-        write(s, x.value, elements.at(key));
+      if (x.move) {
+        out.consumed.push_back(value);
+        write(s, x.value, {{}, Kind::Shared, {}});
       }
+      elements[key] = std::move(value);
+    } else if (x.action == PoolAction::Pop)
+      elements.erase(key);
+    else {
+      auto k = s.frame().kind(x.value);
+      require(k == Kind::Shared || k == Kind::Raw, "invalid pool destination");
+      auto v = elements.at(key);
+      if (k == Kind::Raw)
+        v = {v.object, Kind::Raw, {}, std::nullopt, v.member};
+      load(s, x.value, std::move(v));
     }
   }
   void apply(State &s, const Alias &x) {
@@ -298,14 +433,15 @@ class Engine {
     auto v = s.frame().read(x.src);
     require(v.kind == Kind::Weak && s.frame().kind(x.dst) == Kind::Shared,
             "invalid weak promotion");
-    if (!live(s).contains(v.control()))
+    if (!promotable(s, v.control()))
       v = {};
     v.kind = Kind::Shared;
     write(s, x.dst, v);
   }
   Object base(State &s, const Slot &slot) {
     auto v = s.frame().read(slot);
-    require(owner(v.kind) || v.kind == Kind::Raw, "invalid field base");
+    require(owner(v.kind) || v.kind == Kind::Raw || v.kind == Kind::Local,
+            "invalid field base");
     observe(s, v.object, "field access", live(s).contains(v.object));
     require(v.member.empty(), "subobject is not a record base");
     s.touched = true;
@@ -345,28 +481,46 @@ class Engine {
           State empty = s;
           empty.fields[obj][x.field] = {{}, stored, {}};
           empty.path.push_back(target.site + " empty");
-          write(empty, x.dst, {{}, k, {}});
+          load(empty, x.dst, {{}, k, {}});
           checkpoint(empty);
           out.observable.push_back(out.timeline.back());
+          out.paths.push_back(empty.path.back());
           pending.push_back(std::move(empty));
         }
         s.path.push_back(target.site + " live");
+        out.paths.push_back(s.path.back());
         fields[x.field] = {target, stored, {}};
+        if (x.move)
+          fields[x.field] = {{}, stored, {}};
         if (stored == Kind::Raw)
           s.external.insert(target);
-        write(s, x.dst, {target, k, {}});
+        load(s, x.dst, {target, k, {}});
         return;
       }
-      require(!s.manual.contains(obj), "unknown initial field");
-      write(s, x.dst, {{}, k, {}});
+      require(!s.manual.contains(obj) || initialized.contains(obj.site),
+              "unknown initial field");
+      if (x.stored == Kind::Raw)
+        for (const auto &frame : s.stack)
+          if (frame.fn->constructing)
+            require(!frame.values.contains(frame.fn->params.front()) ||
+                        frame.values.at(frame.fn->params.front()).object != obj,
+                    "raw member before initialization");
+      load(s, x.dst, {{}, k, {}});
       return;
     }
     auto v = fields.at(x.field);
     if (policy.weakFields.contains(x.field) && v.kind == Kind::Weak &&
         (k == Kind::Shared || k == Kind::Raw)) {
-      if (!live(s).contains(v.control()))
+      if (!promotable(s, v.control()))
         v = {};
       v.kind = Kind::Shared;
+    }
+    if (x.move || k == Kind::Unique)
+      out.consumed.push_back(v);
+    if (x.move && k == Kind::Shared) {
+      require(v.kind == Kind::Shared && !policy.weakFields.contains(x.field),
+              "moving a shared field requires ownership");
+      fields.at(x.field) = {{}, Kind::Shared, {}};
     }
     if (v.kind == Kind::Unique) {
       if (k == Kind::Raw)
@@ -377,9 +531,37 @@ class Engine {
     if (v.kind == Kind::Shared && k == Kind::Raw)
       v = {v.object, Kind::Raw, {}, std::nullopt, v.member};
     require(v.kind == k, "field load kind mismatch");
-    write(s, x.dst, v);
+    load(s, x.dst, v);
   }
-  void apply(State &s, const FieldStore &x) {
+  FieldStore releaseStep(const Frame &f, const FieldStore &step) {
+    const auto &code = f.fn->blocks.at(f.block).instructions;
+    const auto pos = f.next - 1;
+    auto first = pos;
+    auto member = [&](std::size_t i) {
+      auto *field = std::get_if<FieldStore>(&code[i].op);
+      return field && field->cleanup && field->base == step.base;
+    };
+    while (first && member(first - 1))
+      --first;
+    MemberOrder sequence;
+    for (auto i = first; i < code.size() && member(i); ++i) {
+      const auto &op = std::get<FieldStore>(code[i].op);
+      sequence.emplace_back(op.field, op.kind);
+    }
+    if (sequence.size() < 2)
+      return step;
+    out.finding.releaseOrders.insert(sequence);
+    auto it = policy.releaseOrders.find(sequence);
+    if (it == policy.releaseOrders.end())
+      return step;
+    require(std::is_permutation(sequence.begin(), sequence.end(),
+                                it->second.begin(), it->second.end()),
+            "invalid release permutation");
+    auto [field, kind] = it->second[pos - first];
+    return {step.base, field, {}, kind, false, true};
+  }
+  void apply(State &s, const FieldStore &input) {
+    auto x = input.cleanup ? releaseStep(s.frame(), input) : input;
     out.finding.fieldsUsed.insert(x.field);
     auto obj = base(s, x.base);
     if (s.failed)
@@ -391,9 +573,11 @@ class Engine {
     if (!x.src.empty())
       v = s.frame().read(x.src);
     require(v.kind == x.kind, "field store kind mismatch");
-    if (x.kind == Kind::Unique && !x.src.empty())
-      write(s, x.src, {{}, Kind::Unique, {}});
+    if ((x.kind == Kind::Unique || x.move) && !x.src.empty())
+      write(s, x.src, {{}, x.kind, {}});
     v.candidate.clear();
+    if (x.move || x.kind == Kind::Unique)
+      out.consumed.push_back(v);
     if (v.kind == Kind::Shared && !v.control().empty())
       out.finding.sharedStores.insert(x.field);
     if (policy.rawFields.contains(x.field) && v.kind == Kind::Shared) {
@@ -407,7 +591,7 @@ class Engine {
   void apply(State &s, const Borrow &x) {
     auto v = s.frame().read(x.src);
     require(s.frame().kind(x.dst) == Kind::Raw &&
-                (owner(v.kind) || v.kind == Kind::Raw),
+                (owner(v.kind) || v.kind == Kind::Raw || v.kind == Kind::Local),
             "invalid borrow");
     write(s, x.dst,
           {v.object,
@@ -420,11 +604,15 @@ class Engine {
     auto v = s.frame().read(x.src);
     require(owner(v.kind) && v.kind == s.frame().kind(x.dst) && x.dst != x.src,
             "unsupported transfer");
+    out.consumed.push_back(v);
     write(s, x.src, {{}, v.kind, {}});
     write(s, x.dst, std::move(v));
   }
   void apply(State &s, const Release &x) {
-    write(s, x.slot, {{}, s.frame().kind(x.slot), {}});
+    if (x.uninitialized)
+      s.frame().values.erase(x.slot);
+    else
+      write(s, x.slot, {{}, s.frame().kind(x.slot), {}});
   }
   void apply(State &s, const Destroy &x) {
     auto v = s.frame().read(x.slot);
@@ -433,11 +621,16 @@ class Engine {
     require(v.kind == Kind::Raw && v.member.empty() &&
                 !s.external.contains(v.object),
             "delete of external storage");
+    if (x.array != arrays.contains(v.object.site)) {
+      observe(s, v.object, "mismatched allocation form", false);
+      return;
+    }
     observe(s, v.object, "delete", s.manual.erase(v.object) != 0);
   }
   void apply(State &s, const Access &x) {
     auto v = s.frame().read(x.slot);
-    require(owner(v.kind) || v.kind == Kind::Raw, "unsupported access");
+    require(owner(v.kind) || v.kind == Kind::Raw || v.kind == Kind::Local,
+            "unsupported access");
     observe(s, v.object, "access", live(s).contains(v.object));
   }
   void apply(State &, const UnknownEffect &x) { throw Unsupported(x.reason); }
@@ -456,9 +649,20 @@ class Engine {
     f.result = v;
   }
   void apply(State &s, const Call &x) {
+    if (x.skipNull) {
+      require(x.args.size() == 1, "destructor argument count");
+      auto v = s.frame().read(x.args.front());
+      if (v.object.empty())
+        return;
+      require(v.kind == Kind::Raw && v.member.empty() &&
+                  s.manual.contains(v.object),
+              "unsupported manual destruction");
+    }
     require(s.stack.size() < 16, "call depth budget");
     auto it = program.functions.find(x.callee);
     require(it != program.functions.end(), "missing definition: " + x.callee);
+    require(!program.conflicts.contains(x.callee),
+            "conflicting callee definitions: " + x.callee);
     const auto &fn = it->second;
 
     require(x.args.size() == fn.params.size(), "argument count");
@@ -469,16 +673,28 @@ class Engine {
       auto k = child.kind(param);
       if (k == Kind::Scalar) {
         child.values[param] = {{}, k, {}};
+        if (fn.slots.at(param).invariantBool) {
+          Predicate pred{std::to_string(s.stack.size()) + "/" + param};
+          if (!x.args[i].empty()) {
+            require(s.frame().predicates.contains(x.args[i]),
+                    "missing Boolean argument");
+            pred = s.frame().predicates.at(x.args[i]);
+          } else if (auto value = x.boolArgs.find(i); value != x.boolArgs.end())
+            pred.truth = value->second;
+          child.predicates.emplace(param, std::move(pred));
+        }
         continue;
       }
       require(!x.args[i].empty(), "missing handle argument");
       auto v = s.frame().read(x.args[i]);
       require(k == v.kind && k != Kind::Pool, "unsupported parameter transfer");
-      if (k == Kind::Unique)
+      if ((owner(k) || k == Kind::Weak) && !fn.slots.at(param).reference)
         write(s, x.args[i], {{}, k, {}});
       v.candidate.clear();
+      out.consumed.push_back(v);
       child.values[param] = v;
     }
+    out.paths.push_back("call " + fn.id);
     child.pathBase = s.path.size();
     s.path.push_back(fn.name);
     s.stack.push_back(std::move(child));
@@ -487,13 +703,21 @@ class Engine {
     auto &frame = s.frame();
     auto v = frame.result;
     auto *fn = frame.fn;
+    out.paths.push_back("exit " + fn->id);
     out.returns.push_back(v);
     if (owner(frame.fn->result) || frame.fn->result == Kind::Raw ||
         frame.fn->result == Kind::Weak)
       require(v.kind == frame.fn->result, "missing return");
+    if (fn->destroying && s.stack.size() == 1)
+      s.external.erase(Object{"argument:" + fn->params.front()});
     auto dst = frame.destination;
     auto pathBase = frame.pathBase;
+    auto destroyed = frame.finalizing;
     s.stack.pop_back();
+    if (!destroyed.empty()) {
+      require(!live(s).contains(destroyed), "resurrection during destruction");
+      s.fields.erase(destroyed);
+    }
     if (!s.stack.empty()) {
       if (!dst.empty()) {
         auto k = s.frame().kind(dst);
@@ -508,8 +732,6 @@ class Engine {
     // closure.
     if (owner(v.kind) && !v.control().empty())
       s.external.insert(v.control());
-    if (s.beforeCleanup)
-      out.finding.snapshots.push_back(std::move(*s.beforeCleanup));
     if (s.touched) {
       checkpoint(s);
       for (const auto &[_, members] : s.fields)
@@ -523,6 +745,13 @@ class Engine {
       observe(s, v.object, "return raw", live(s).contains(v.object));
       s.manual.erase(v.object);
     }
+    // A caller may own manual storage via a still-live field. Without
+    // a release contract this neither proves a leak nor discharges it.
+    if (!s.manual.empty())
+      for (const auto &[_, members] : s.fields)
+        for (const auto &[__, val] : members)
+          require(!s.manual.contains(val.object),
+                  "manual ownership escapes through a field");
     for (const auto &obj : s.manual)
       observe(s, obj, "unreleased allocation", false);
     checkpoint(s);
@@ -533,6 +762,13 @@ class Engine {
     f.block = dst;
     f.next = 0;
     s.path.push_back(f.fn->id + "#" + std::to_string(dst));
+    out.paths.push_back(s.path.back());
+  }
+  void assume(State &s, const std::string &symbol, bool truth) {
+    for (auto &frame : s.stack)
+      for (auto &[_, predicate] : frame.predicates)
+        if (predicate.symbol == symbol)
+          predicate.truth = truth;
   }
   void explore(State s) {
     while (!s.stack.empty() && !s.failed) {
@@ -544,20 +780,22 @@ class Engine {
       if (f.next < b.instructions.size()) {
         const auto &ins = b.instructions[f.next++];
         location = ins.location;
-        if (s.stack.size() == 1) {
-          const auto *r = std::get_if<Release>(&ins.op);
-          if (!r || !r->automatic)
-            s.beforeCleanup.reset();
-          else if (!s.beforeCleanup && s.allocations) {
+        if (s.stack.size() == 1 && !s.finalCleanup &&
+            finalReleases.contains(f.block) &&
+            f.next > finalReleases.at(f.block)) {
+          s.finalCleanup = true;
+          if (s.allocations) {
+            // Save now. Branches with different input graphs can become
+            // identical after cleanup and merge at the exit block.
             auto view = snapshot(*f.fn, f.values, f.result, s.fields, s.manual,
                                  s.external, names, coallocated);
             cells += 1 + view.objects.size() + view.edges.size();
-            s.beforeCleanup = std::move(view);
+            out.finding.snapshots.push_back(std::move(view));
           }
         }
         std::visit([&](const auto &op) { apply(s, op); }, ins.op);
         checkpoint(s);
-        if (!s.beforeCleanup)
+        if (!s.finalCleanup)
           out.observable.push_back(out.timeline.back());
         continue;
       }
@@ -566,15 +804,32 @@ class Engine {
         finish(s);
         continue;
       }
-      require(b.successors.size() <= 2, "multiway branch");
-      if (b.successors.size() == 2) {
+      if (b.successors.size() >= 2) {
         if (!b.condition.empty() && f.kind(b.condition) != Kind::Scalar) {
           jump(s, b.successors[f.read(b.condition).object.empty() ? 1 : 0]);
           continue;
         }
-        require(++splits <= 2048, "branch budget");
-        pending.push_back(s);
-        jump(pending.back(), b.successors[1]);
+        if (!b.condition.empty() && f.predicates.contains(b.condition)) {
+          auto pred = f.predicates.at(b.condition);
+          if (pred.truth) {
+            ++out.finding.refined;
+            jump(s, b.successors[*pred.truth ? 0 : 1]);
+            continue;
+          }
+          require(++splits <= 2048, "branch budget");
+          pending.push_back(s);
+          assume(pending.back(), pred.symbol, false);
+          jump(pending.back(), b.successors[1]);
+          assume(s, pred.symbol, true);
+          jump(s, b.successors[0]);
+          continue;
+        }
+        require(b.successors.size() - 1 <= 2048 - splits, "branch budget");
+        splits += b.successors.size() - 1;
+        for (auto i = b.successors.size(); i > 1; --i) {
+          pending.push_back(s);
+          jump(pending.back(), b.successors[i - 1]);
+        }
       }
       jump(s, b.successors.front());
     }
@@ -587,6 +842,7 @@ public:
          const Policy &changes)
       : program(p), candidates(opts), borrowed(removed), policy(changes) {}
   Run run(const Function &entry) {
+    finalReleases = cleanupSuffix(entry);
     State initial;
     initial.stack.emplace_back(entry);
     initial.path.push_back(entry.name);
@@ -600,10 +856,15 @@ public:
       Object obj;
       if (k != Kind::Scalar) {
         conditional = true;
-        obj.site = "argument:" + param;
+        obj.site = (entry.constructing && param == entry.params.front()
+                        ? "construct:"
+                        : "argument:") +
+                   param;
         if (k == Kind::Raw)
           initial.external.insert(obj);
       }
+      if (entry.slots.at(param).invariantBool)
+        initial.frame().predicates.emplace(param, Predicate{"0/" + param});
       write(initial, param, {obj, k, {}});
     }
     pending.push_back(std::move(initial));

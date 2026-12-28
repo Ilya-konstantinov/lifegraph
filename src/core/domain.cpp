@@ -35,6 +35,7 @@ Memory canonical(Memory memory) {
     for (auto &[_, value] : frame.slots)
       visit(value);
     visit(frame.result);
+    rename(frame.finalizing);
   }
   // Follow both address and owner edges, including cycles. Keep original
   // keys separate from normalized keys to avoid collisions during swaps.
