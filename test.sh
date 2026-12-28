@@ -6,6 +6,7 @@ ctest --test-dir build/cmake --output-on-failure
 python3 tests/protocol.py
 if [[ $(<build/cmake/core-enabled) == 1 ]]; then
     python3 tests/core.py
+    python3 tests/entry_coverage.py
     python3 tests/domain.py
     python3 tests/retention.py
     python3 tests/heap.py

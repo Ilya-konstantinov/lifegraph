@@ -40,7 +40,7 @@ struct Mesh { V mat; };
 void mutate();
 void store(Obj*);
 void consume(P);
-// Unicode before the candidate catches character-vs-byte offsets. Проверка.
+// Unicode before the candidate catches character-vs-byte offsets. Café.
 int element(Mesh *mesh, int m) {
     const P p = mesh->mat[m];
     return p ? p.get()->n : 0;

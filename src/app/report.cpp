@@ -26,9 +26,29 @@ static std::string status(Status s) {
   }
   throw std::logic_error("Invalid finding");
 }
+static const char *stage(StopStage stage) {
+  switch (stage) {
+  case StopStage::Definition:
+    return "definition";
+  case StopStage::Operation:
+    return "operation";
+  case StopStage::Link:
+    return "link";
+  case StopStage::Input:
+    return "input";
+  case StopStage::Execution:
+    return "execution";
+  case StopStage::Budget:
+    return "budget";
+  }
+  throw std::logic_error("Invalid stop stage");
+}
+
 Json report(const Program &p, const Result &result) {
   Json rows = Json::array();
   std::size_t excluded = 0, conditional = 0;
+  std::map<std::string, std::size_t> statuses, stops;
+  std::size_t inCallees = 0;
   for (const auto &[id, finding] : result.findings) {
     Json observations = Json::array();
     for (const auto &o : finding.observations)
@@ -53,6 +73,16 @@ Json report(const Program &p, const Result &result) {
                     {"observations", observations},
                     {"points_to", finding.pointsTo}});
     auto &row = rows.back();
+    ++statuses[status(finding.status)];
+    if (finding.stop) {
+      const auto &stop = *finding.stop;
+      ++stops[stage(stop.stage)];
+      inCallees += stop.frames.size() > 1;
+      row["first_stop"] = {{"stage", stage(stop.stage)},
+                           {"location", stop.location},
+                           {"detail", stop.detail},
+                           {"frames", stop.frames}};
+    }
     row["control_classes"] = Json::array();
     for (auto [block, representative] : controlClasses(fn))
       row["control_classes"].push_back({block, representative});
@@ -149,6 +179,10 @@ Json report(const Program &p, const Result &result) {
     return fields;
   };
   return {{"schema", "lifegraph.core.v1"},
+          {"entry_coverage",
+           {{"statuses", statuses},
+            {"unknown_by_stage", stops},
+            {"unknown_in_callees", inCallees}}},
           {"joint_plan", jointReport(p, result)},
           {"lifecycle", lifecycleReport(p, result)},
           {"release_plan", releasePlan(p, result)},

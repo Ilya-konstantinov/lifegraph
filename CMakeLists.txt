@@ -102,6 +102,10 @@ lifegraph_library(core
     src/core/domain.cpp
     src/core/liveness.cpp
     src/core/execution.cpp
+    src/core/execute_calls.cpp
+    src/core/execute_fields.cpp
+    src/core/execute_heap.cpp
+    src/core/execute_owners.cpp
     src/core/finalization.cpp
     src/core/lifecycle.cpp
     src/core/release_plan.cpp
@@ -130,6 +134,7 @@ if(TARGET Clang::Tooling)
         src/core/fields.cpp
         src/core/parameters.cpp
         src/core/copy_audit.cpp
+        src/core/copy_ranges.cpp
         src/core/range_copy.cpp
         src/core/copy_scope.cpp
         src/core/type_observations.cpp

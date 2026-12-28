@@ -1,11 +1,10 @@
 #include "range_copy.hpp"
+#include "copy_ranges.hpp"
 #include <clang/AST/ASTContext.h>
 #include <clang/AST/DeclTemplate.h>
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/StmtCXX.h>
 #include <clang/Basic/SourceManager.h>
-#include <clang/Lex/Lexer.h>
-#include <llvm/Support/Path.h>
 
 namespace lifegraph::core {
 using namespace clang;
@@ -30,11 +29,10 @@ graph::DeclarationRange rangeDeclaration(const VarDecl *v,
                                          const CXXForRangeStmt *loop,
                                          const Expr *anchor,
                                          const Expr *element) {
-  if (v->hasAttrs() || v->isConstexpr() || v->getStorageClass() != SC_None ||
-      !anchor->isLValue() || !element->isLValue() || !v->getIdentifier())
+  if (!anchor->isLValue() || !element->isLValue() ||
+      anchor->getBeginLoc().isMacroID())
     return {};
   auto &ctx = v->getASTContext();
-  auto &sm = ctx.getSourceManager();
   auto *range = standardContainer(anchor->getType(), "vector");
   auto *before = standardContainer(v->getType(), "shared_ptr");
   auto *source = standardContainer(element->getType(), "shared_ptr");
@@ -48,35 +46,7 @@ graph::DeclarationRange rangeDeclaration(const VarDecl *v,
       dst.isVolatileQualified() || !ctx.hasSameUnqualifiedType(dst, src) ||
       (src.isConstQualified() && !dst.isConstQualified()))
     return {};
-  auto b = v->getBeginLoc(), name = v->getLocation(),
-       colon = loop->getColonLoc();
-  if (!b.isFileID() || !name.isFileID() || !colon.isFileID() ||
-      !loop->getForLoc().isFileID() || !anchor->getBeginLoc().isFileID() ||
-      !sm.isWrittenInSameFile(b, name) || !sm.isWrittenInSameFile(b, colon) ||
-      sm.getSpellingLineNumber(b) != sm.getSpellingLineNumber(colon))
-    return {};
-  auto endLoc = Lexer::getLocForEndOfToken(name, 0, sm, ctx.getLangOpts());
-  if (!endLoc.isFileID() || !sm.isWrittenInSameFile(b, endLoc))
-    return {};
-  auto begin = sm.getFileOffset(b), end = sm.getFileOffset(endLoc),
-       stop = sm.getFileOffset(colon);
-  auto buf = sm.getBufferData(sm.getFileID(b));
-  if (begin >= end || end > stop || stop >= buf.size() || buf[stop] != ':' ||
-      !buf.slice(end, stop).trim().empty())
-    return {};
-  auto body = buf.slice(begin, end);
-  if (!body.ends_with(v->getName()) || body.contains("/*") ||
-      body.contains("//") || body.contains('\\') || body.contains('#'))
-    return {};
-  auto file = sm.getFileEntryRefForID(sm.getFileID(b));
-  if (!file)
-    return {};
-  auto path = file->getFileEntry().tryGetRealPathName();
-  if (path.empty())
-    path = sm.getFilename(b);
-  if (!llvm::sys::path::is_absolute(path))
-    return {};
-  return {path.str(), begin, end};
+  return copy_ranges::loopVariable(v, loop);
 }
 
 // Conversion from shared_ptr<T> to shared_ptr<const T> qualifies

@@ -44,6 +44,19 @@ The JSON schema `lifegraph.core.v1` contains the linked `ir`, entry `functions`,
 | MAYBE | Both failing and successful paths occurred |
 | UNKNOWN | Unsupported effect or budget limit prevented a conclusion |
 
+For an `UNKNOWN` entry, `first_stop` records the first obstacle encountered in traversal order. Look up its `frames` in the linked IR to follow the call chain from the entry to the stopping frame. The `location` and `detail` fields identify the relevant source position and reason. A later path may encounter other obstacles.
+
+| `first_stop.stage` | Where analysis stopped |
+| --- | --- |
+| `definition` | A whole function could not be lowered into the model |
+| `operation` | A statement or expression introduced an unsupported effect |
+| `link` | A required callee or destructor was missing or conflicted |
+| `input` | The entry's parameter lifetime could not be initialized |
+| `execution` | The interpreter could not establish the next state or reach a terminal state |
+| `budget` | A bound on exploration or memory was reached |
+
+`entry_coverage.statuses` counts the selected entries by result. `unknown_by_stage` assigns each incomplete entry to one stage. `unknown_in_callees` counts how many of those same entries stopped with multiple frames on the stack. A shared callee can block many entries. See the [whole-project checks](core_projects.md) for worked examples.
+
 Pointer arguments use those input assumptions even when reporting a failure. Repeated tests of an immutable by-value Boolean parameter reuse the first choice, including negation and direct parameter forwarding. A literal Boolean at a direct call fixes that parameter. Assignments, reference binding, capture, taking the address or volatile access disable this refinement. Other scalar conditions may take either branch independently. An infeasible path can therefore produce a warning. Short-circuit guards preserve conditional evaluation of the right operand. See [guard tests](../tests/short_circuit.py) and [predicate tests](../tests/predicates.py). A missing definition, unsupported effect, absence of a terminal state or exceeded budget yields `UNKNOWN`. Recursive and nonrecursive calls share the same stack budget. Limits per entry are 16 active frames, 2,048 splits, 8,192 execution steps, 128 disjuncts per control point and separate budgets of 100,000 state and snapshot cells. The selection search has a separate 50,000-state limit.
 
 The supported subset covers normal synchronous paths, direct calls, local aliases, manual allocations and selected shared and unique handle operations. Array and scalar delete must match the allocation form. The heap model distinguishes separate storage and possible coallocation. Some constructors, single nonvirtual bases, destructor bodies, automatic field cleanup and final releases through a shared or unique owner are modeled. Weak promotion fails while the object is being destroyed. Unsupported or ambiguous cleanup can make an entry `UNKNOWN`. See [synthetic construction and destruction](lifecycle.md), [standard value types and guard lifetimes](standard_types.md) and [release order](release_order.md). `--shared-type ns::Handle` explicitly contracts a template to obey the modeled shared-handle semantics for copy, move, empty construction, reset, truth tests, get and dereference. The analyzer does not validate the implementation or infer a protocol from arbitrary method names. It assumes ordinary allocation and release semantics without observable custom deleters or reference count inspection.

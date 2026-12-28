@@ -132,7 +132,9 @@ struct EncodeOperation {
     return {{"op", "return"}, {"src", op.src}};
   }
   Json operator()(const UnknownEffect &op) const {
-    return {{"op", "unknown_effect"}, {"reason", op.reason}};
+    return {{"op", "unknown_effect"},
+            {"reason", op.reason},
+            {"definition", op.definition}};
   }
 };
 
@@ -338,7 +340,7 @@ void linkInto(Program &program, std::vector<Function> definitions,
     }
     unknown.blocks[0].instructions.push_back(
         {prior.location,
-         UnknownEffect{"conflicting translation-unit definitions"}});
+         UnknownEffect{"conflicting translation-unit definitions", true}});
     prior = std::move(unknown);
   }
 }

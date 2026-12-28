@@ -93,6 +93,7 @@ struct Return {
 }; // save return value, continue through CFG cleanup
 struct UnknownEffect {
   std::string reason;
+  bool definition = false; // complete definition could not be lowered
 };
 using Operation =
     std::variant<Allocate, Acquire, Borrow, Transfer, Release, Destroy, Access,

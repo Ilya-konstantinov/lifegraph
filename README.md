@@ -52,6 +52,8 @@ See [copy review](docs/copy_audit.md) for the distinction between parsing a patc
 
 ### Findings on public projects
 
+In [four whole-project runs](docs/core_projects.md), the core processed 429 C++ translation units. It returned `UNKNOWN` for 9,795 of 11,264 extracted function entries. Each incomplete entry records its first blocking effect and the call chain leading to it. The local findings below have their own assumptions.
+
 | Case | What the check establishes |
 | --- | --- |
 | [LevelDB 1.23](docs/count_cfg.md) | Under an explicit lock and stable-owner contract, remove a matching `Ref` and `Unref` in `GetApproximateSizes`. Removing a required helper contract withdraws the suggestion. |
@@ -109,6 +111,8 @@ Lean certificates establish claims about the extracted model under its assumptio
 Generated binaries, reports and benchmark checkouts go in `build/`. The project scanner writes `.lifegraph-cache/` next to the compilation database unless you pass `--cache-dir` or `--no-cache`.
 
 ## Development
+
+The [typed core](docs/core.md#data-flow) lowers Clang control-flow graphs to a linked program. Its interpreter keeps the branch worklist in [execution.cpp](src/core/execution.cpp) and handles [calls](src/core/execute_calls.cpp), [heap lifetimes](src/core/execute_heap.cpp), [fields](src/core/execute_fields.cpp) and [ownership operations](src/core/execute_owners.cpp) separately. The [CLI](python/lifegraph/core.py) runs the analysis and [formats the report](python/lifegraph/core_report.py).
 
 [The CMake targets](CMakeLists.txt) keep the Clang scanner and the memory interpreter separate. The scanner links `project`, which uses `analysis` and `frontend`. The interpreter links only `memory`. Add new translation units to the corresponding library. See [build options](docs/guide.md#running-lifegraph) for standalone and incremental builds.
 

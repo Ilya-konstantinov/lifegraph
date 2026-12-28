@@ -26,8 +26,10 @@ It does not run LevelDB's full test suite.
 
 ## Review against the original source
 
-The `manual` finding for `leveldb::TableBuilder::rep_` in
-`build/coverage/manual-lvl.json` reports `REVIEW` with no recorded barriers.
+After [preparing the compilation database](core_projects.md#inputs), run
+`./lifegraph --core --project build/public/project-leveldb --json build/leveldb.json`.
+The `manual` finding for `leveldb::TableBuilder::rep_` reports `REVIEW`
+with no recorded barriers.
 The source locations below refer to unmodified LevelDB 1.23.
 
 * `include/leveldb/table_builder.h` lines 28–39 and 82–89 expose an exported

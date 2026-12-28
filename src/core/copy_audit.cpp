@@ -1,4 +1,5 @@
 #include "copy_audit.hpp"
+#include "copy_ranges.hpp"
 #include "range_copy.hpp"
 #include "type_observations.hpp"
 #include <algorithm>
@@ -7,8 +8,6 @@
 #include <clang/AST/ExprCXX.h>
 #include <clang/AST/StmtCXX.h>
 #include <clang/Basic/SourceManager.h>
-#include <clang/Lex/Lexer.h>
-#include <llvm/Support/Path.h>
 
 namespace lifegraph::core {
 namespace {
@@ -33,55 +32,6 @@ std::string location(const FunctionDecl *fn, SourceLocation loc) {
   auto &sm = fn->getASTContext().getSourceManager();
   return sm.getExpansionLoc(loc).printToString(sm);
 }
-std::string text(const FunctionDecl *fn, const Expr *e) {
-  auto &ctx = fn->getASTContext();
-  return Lexer::getSourceText(
-             CharSourceRange::getTokenRange(e->getSourceRange()),
-             ctx.getSourceManager(), ctx.getLangOpts())
-      .str();
-}
-// A review diff can replace precisely one stand-alone declaration. Never
-// synthesize source from a macro expansion or from pretty-printed types.
-graph::DeclarationRange declaration(const VarDecl *v, const DeclStmt *d,
-                                    const Expr *rhs) {
-  auto &ctx = v->getASTContext();
-  auto &sm = ctx.getSourceManager();
-  auto b = d->getBeginLoc(), e = d->getEndLoc();
-  if (!d->isSingleDecl() || v->hasAttrs() || v->isConstexpr() ||
-      v->getInitStyle() != VarDecl::CInit || v->getStorageClass() != SC_None ||
-      !b.isFileID() || !e.isFileID() || !v->getLocation().isFileID() ||
-      !rhs->getBeginLoc().isFileID() || !rhs->getEndLoc().isFileID() ||
-      !sm.isWrittenInSameFile(b, e) ||
-      sm.getSpellingLineNumber(b) != sm.getSpellingLineNumber(e))
-    return {};
-  auto file = sm.getFileEntryRefForID(sm.getFileID(b));
-  if (!file)
-    return {};
-  auto name = file->getFileEntry().tryGetRealPathName();
-  if (name.empty())
-    name = sm.getFilename(b);
-  if (!llvm::sys::path::is_absolute(name))
-    return {};
-  auto begin = sm.getFileOffset(b), end = sm.getFileOffset(e);
-  auto buf = sm.getBufferData(sm.getFileID(b));
-  if (end >= buf.size() || buf[end] != ';' || begin >= end)
-    return {};
-  auto prefix = buf.take_front(begin);
-  auto newline = prefix.rfind('\n');
-  if (!prefix.substr(newline == llvm::StringRef::npos ? 0 : newline + 1)
-           .trim()
-           .empty())
-    return {};
-  auto body = buf.slice(begin, end);
-  if (body.contains("/*") || body.contains("//") || body.contains('\\') ||
-      !body.contains('=') ||
-      body.split('=').second.trim() !=
-          Lexer::getSourceText(
-              CharSourceRange::getTokenRange(rhs->getSourceRange()), sm,
-              ctx.getLangOpts()))
-    return {};
-  return {name.str(), begin, end + 1};
-}
 
 // An argument escaping a local scope is normally blocked. For a direct
 // call, preserve enough information to try a stronger check in the linked
@@ -94,27 +44,14 @@ graph::DeclarationRange getArgument(const CallExpr *call,
       target->getNumParams() != 1 || call->getNumArgs() != 1 ||
       !target->getParamDecl(0)->getType()->isPointerType() ||
       site.edit.file.empty() || !site.sameHandle || !site.declaration ||
-      call->getBeginLoc().isMacroID())
+      call->getBeginLoc().isMacroID() || ref->getLocation().isMacroID())
     return {};
   auto *get = dyn_cast<CXXMemberCallExpr>(strip(call->getArg(0)));
   auto *method = get ? get->getMethodDecl() : nullptr;
   if (!method || !method->getIdentifier() || method->getName() != "get" ||
       get->getNumArgs() || strip(get->getImplicitObjectArgument()) != ref)
     return {};
-  auto &ctx = var->getASTContext();
-  auto &sm = ctx.getSourceManager();
-  auto first = get->getBeginLoc(), last = get->getEndLoc();
-  if (!first.isFileID() || !last.isFileID() || !ref->getLocation().isFileID() ||
-      !sm.isWrittenInSameFile(var->getLocation(), first) ||
-      !sm.isWrittenInSameFile(first, last))
-    return {};
-  auto token = Lexer::getSourceText(
-      CharSourceRange::getTokenRange(get->getSourceRange()), sm,
-      ctx.getLangOpts());
-  if (token != site.variable + ".get()")
-    return {};
-  auto start = sm.getFileOffset(first);
-  return {site.edit.file, start, start + static_cast<unsigned>(token.size())};
+  return copy_ranges::getArgument(var, get, site);
 }
 
 bool standard(const FunctionDecl *fn, llvm::StringRef name) {
@@ -260,7 +197,8 @@ void CopyScan::candidate(const VarDecl *var, const Expr *init,
   site.name = fn->getQualifiedNameAsString();
   site.variable = var->getNameAsString();
   site.origin = origin;
-  site.source = text(fn, origin == "range" ? anchor : strip(init));
+  site.source = copy_ranges::text(fn->getASTContext(),
+                                  origin == "range" ? anchor : strip(init));
   auto &ctx = fn->getASTContext();
   auto *record = var->getType()->getAsCXXRecordDecl();
   site.sameHandle =
@@ -270,7 +208,7 @@ void CopyScan::candidate(const VarDecl *var, const Expr *init,
   site.declaration = !assignment && isa<CompoundStmt>(scope) &&
                      !origin.ends_with("_pointer_cast");
   if (site.sameHandle && site.declaration && !moved)
-    site.edit = declaration(var, cast<DeclStmt>(start), src);
+    site.edit = copy_ranges::declaration(var, cast<DeclStmt>(start), src);
   if (origin == "range" && !moved) {
     auto *loop = cast<CXXForRangeStmt>(scope);
     site.edit = rangeDeclaration(var, loop, anchor, src);

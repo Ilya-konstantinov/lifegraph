@@ -226,7 +226,7 @@ Function Lowering::run(const FunctionDecl *fn) {
   } catch (const Unsupported &e) {
     f.blocks.clear();
     block = &f.blocks[f.entry];
-    emit(nullptr, UnknownEffect{e.why});
+    emit(nullptr, UnknownEffect{e.why, true});
   }
   return std::move(f);
 }
