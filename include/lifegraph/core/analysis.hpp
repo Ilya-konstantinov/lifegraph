@@ -17,6 +17,7 @@ struct Finding {
   std::string reason;
   unsigned paths = 0; // representative terminal states and failures
   unsigned states = 0, merged = 0;
+  std::size_t maxAlternatives = 0, forgotten = 0;
   std::vector<Observation> observations;
   std::map<Slot, Sites> pointsTo;
   Layouts layouts;

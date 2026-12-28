@@ -46,6 +46,8 @@ Json report(const Program &p, const Result &result) {
                     {"paths", finding.paths},
                     {"states", finding.states},
                     {"merged", finding.merged},
+                    {"max_alternatives", finding.maxAlternatives},
+                    {"forgotten", finding.forgotten},
                     {"observations", observations},
                     {"points_to", finding.pointsTo}});
     if (finding.placement.checked) {

@@ -104,7 +104,8 @@ void hidden() { auto p = std::make_shared<int>(); auto q = p; auto n = q.use_cou
     assert "placement" not in rows["unbalanced"]
     assert rows["unbalanced"]["status"] == "INVALID"
     assert rows["guarded"]["status"] == "LIVE"
-    for name in ("opaque", "cycle", "hidden"):
+    assert rows["cycle"]["status"] == "LIVE" and rows["cycle"]["merged"]
+    for name in ("opaque", "hidden"):
         assert rows[name]["status"] == "UNKNOWN", rows[name]
     assert rows["diamonds"]["merged"] >= 9 and rows["diamonds"]["status"] == "LIVE"
     assert rows["repeat"]["merged"] and rows["repeat"]["status"] == "LIVE"

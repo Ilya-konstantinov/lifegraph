@@ -75,6 +75,8 @@ lifegraph_library(selection src/core/selection.cpp)
 
 lifegraph_library(core
     src/core/analysis.cpp
+    src/core/domain.cpp
+    src/core/liveness.cpp
     src/core/execution.cpp
     src/core/link.cpp
     src/core/placement.cpp
@@ -117,6 +119,8 @@ if(BUILD_TESTING)
 
     native_test(test-selection tests/selection.cpp selection)
     native_test(test-core tests/core.cpp core)
+    native_test(test-liveness tests/liveness.cpp core)
+    native_test(test-domain tests/domain.cpp core)
     native_test(test-placement tests/placement.cpp core)
     native_test(test-plan tests/plan.cpp analysis)
     native_test(test-repair tests/repair.cpp analysis)

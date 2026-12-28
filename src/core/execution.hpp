@@ -1,10 +1,11 @@
 #pragma once
 #include "lifegraph/core/analysis.hpp"
+#include "lifegraph/core/domain.hpp"
 
 namespace lifegraph::core::detail {
 struct Checkpoint {
   std::string at;
-  Sites live;
+  domain::Objects live;
   bool operator==(const Checkpoint &) const = default;
 };
 struct Run {

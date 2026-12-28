@@ -1,6 +1,6 @@
 #include "execution.hpp"
+#include "lifegraph/core/liveness.hpp"
 #include <algorithm>
-#include <compare>
 #include <stdexcept>
 #include <utility>
 
@@ -17,12 +17,7 @@ void require(bool ok, const std::string &why) {
     throw Unsupported(why);
 }
 bool owner(Kind k) { return k == Kind::Shared || k == Kind::Unique; }
-struct Value {
-  std::string object;
-  Kind kind = Kind::Void;
-  std::string candidate;
-  auto operator<=>(const Value &) const = default;
-};
+using namespace domain;
 struct Frame {
   const Function *fn;
   BlockId block;
@@ -41,30 +36,30 @@ struct Frame {
 };
 struct State {
   std::vector<Frame> stack;
-  Sites manual, external, allocatedSites;
+  Objects manual, external;
   std::vector<std::string> path;
   unsigned allocations = 0;
   Frame &frame() { return stack.back(); }
   bool failed = false;
 };
 
-// Exact equality in the abstract domain. Diagnostic paths never influence
-// transitions. Return continuations, source-site tags and alias identity do.
-struct Continuation {
-  std::string function;
-  BlockId block;
-  std::size_t next;
-  std::map<Slot, Value> values;
-  Slot destination;
-  Value result;
-  auto operator<=>(const Continuation &) const = default;
-};
-struct Configuration {
-  std::vector<Continuation> stack;
-  Sites manual, external, allocatedSites;
-  unsigned allocations;
-  auto operator<=>(const Configuration &) const = default;
-};
+// A single static layout slot cannot represent overlapping generations.
+// Conservatively omit allocation instructions on a CFG cycle from placement.
+bool cyclic(const Function &f, BlockId start) {
+  auto todo = f.blocks.at(start).successors;
+  std::set<BlockId> seen;
+  while (!todo.empty()) {
+    auto next = todo.back();
+    todo.pop_back();
+    if (next == start)
+      return true;
+    if (!seen.insert(next).second)
+      continue;
+    const auto &edges = f.blocks.at(next).successors;
+    todo.insert(todo.end(), edges.begin(), edges.end());
+  }
+  return false;
+}
 
 class Engine {
   const Program &program;
@@ -74,31 +69,53 @@ class Engine {
   unsigned steps = 0, splits = 0, failures = 0;
   std::size_t cells = 0;
   std::vector<State> pending;
-  std::set<Configuration> reached;
+  std::map<Control, Disjunction> reached;
+  std::map<const Function *, LiveSlots> liveness;
+  std::map<BlockId, bool> repeats;
   std::size_t stateCells = 0;
-  bool discover(const State &s) {
-    Configuration key{
-        {}, s.manual, s.external, s.allocatedSites, s.allocations};
-    stateCells += s.manual.size() + s.external.size() + s.allocatedSites.size();
+
+  bool discover(State &s) {
+    auto &active = s.frame();
+    auto [info, first] = liveness.try_emplace(active.fn);
+    if (first)
+      info->second = liveIn(*active.fn);
+    const auto &needed = info->second.at(active.block);
+    // Keep owners until their explicit release. Suspended callers retain
+    // all values. Dropping a pointer must never erase a manual allocation.
+    out.finding.forgotten +=
+        std::erase_if(active.values, [&](const auto &binding) {
+          return active.kind(binding.first) == Kind::Raw &&
+                 binding.second.kind == Kind::Raw &&
+                 !needed.contains(binding.first);
+        });
+
+    Control control;
+    Memory heap{{}, s.manual, s.external};
+    stateCells += s.manual.size() + s.external.size();
     for (const auto &f : s.stack) {
       stateCells += 1 + f.values.size();
       require(stateCells <= 100000, "state budget");
-      key.stack.push_back(
-          {f.fn->id, f.block, f.next, f.values, f.destination, f.result});
+      control.push_back({f.fn->id, f.block, f.next, f.destination});
+      heap.frames.push_back({f.values, f.result});
     }
-    if (!reached.insert(std::move(key)).second) {
+    auto &domain = reached[control];
+    auto change = domain.join(std::move(heap));
+    require(change != Change::Overflow, "abstract heap widened to top");
+    if (change == Change::Covered) {
       ++out.finding.merged;
       return false;
     }
+    out.finding.maxAlternatives =
+        std::max(out.finding.maxAlternatives, domain.size());
     ++out.finding.states;
     return true;
   }
   // A fixed owner needs no constraint. Otherwise at least one of the
   // currently owning copy sites must survive the simultaneous rewrite.
-  Sites live(const State &s, bool record = false) {
-    Sites fixed = s.manual;
+  Objects live(const State &s, bool record = false) {
+    Objects fixed = s.manual;
     fixed.insert(s.external.begin(), s.external.end());
-    std::map<std::string, Sites> optional;
+    std::map<Object, Sites> optional;
     auto visit = [&](const Value &v) {
       if (v.object.empty() || !owner(v.kind))
         return;
@@ -129,13 +146,13 @@ class Engine {
     if (dst.empty())
       return;
     if (!v.object.empty() && s.stack.size() == 1)
-      out.finding.pointsTo[dst].insert(v.object);
+      out.finding.pointsTo[dst].insert(v.object.label());
     s.frame().values[dst] = std::move(v);
   }
-  void observe(State &s, const std::string &object, const std::string &action,
+  void observe(State &s, const Object &object, const std::string &action,
                bool valid) {
     out.finding.observations.push_back(
-        {location, action, object, valid, s.path});
+        {location, action, object.label(), valid, s.path});
     if (!valid) {
       s.failed = true;
       if (out.finding.reason.empty())
@@ -145,20 +162,24 @@ class Engine {
   void apply(State &s, const Allocate &x) {
     auto k = s.frame().kind(x.dst);
     require(owner(k) || k == Kind::Raw, "allocation destination");
-    require(s.allocations < 512, "allocation budget");
-    auto id = location + "#" + std::to_string(++s.allocations);
+    const auto &f = s.frame();
+    auto origin =
+        location + "@" +
+        site(*f.fn, std::to_string(f.block) + "." + std::to_string(f.next));
+    Object id{origin, ++s.allocations};
     if (k == Kind::Raw) {
-      // Only direct, non-escaping heap allocations in this entry can share
-      // storage. A CFG instruction is stable even if earlier branches differ.
       if (s.stack.size() == 1 && x.size && x.alignment &&
-          s.frame().fn->result != Kind::Raw) {
-        id = location + "@" + std::to_string(s.frame().block) + "." +
-             std::to_string(s.frame().next);
-        require(s.allocatedSites.insert(id).second, "repeated arena site");
-        out.finding.layouts[id] = {x.size, x.alignment};
-        for (const auto &prior : s.manual)
-          if (out.finding.layouts.contains(prior))
-            out.finding.conflicts.insert(std::minmax(prior, id));
+          f.fn->result != Kind::Raw) {
+        auto [it, first] = repeats.try_emplace(f.block);
+        if (first)
+          it->second = cyclic(*f.fn, f.block);
+        if (!it->second) {
+          id.generation = 0;
+          out.finding.layouts[origin] = {x.size, x.alignment};
+          for (const auto &prior : s.manual)
+            if (!prior.generation && out.finding.layouts.contains(prior.site))
+              out.finding.conflicts.insert(std::minmax(prior.site, origin));
+        }
       }
       s.manual.insert(id);
     }
@@ -310,7 +331,7 @@ class Engine {
           jump(s, b.successors[f.read(b.condition).object.empty() ? 1 : 0]);
           continue;
         }
-        require(++splits <= 127, "path budget");
+        require(++splits <= 2048, "branch budget");
         pending.push_back(s);
         jump(pending.back(), b.successors[1]);
       }
@@ -330,10 +351,10 @@ public:
     bool conditional = false;
     for (const auto &param : entry.params) {
       auto k = initial.frame().kind(param);
-      std::string obj;
+      Object obj;
       if (k != Kind::Scalar) {
         conditional = true;
-        obj = "argument:" + param;
+        obj.site = "argument:" + param;
         if (k == Kind::Raw)
           initial.external.insert(obj);
       }
