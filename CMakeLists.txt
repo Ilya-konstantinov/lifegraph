@@ -71,12 +71,34 @@ target_link_libraries(project PUBLIC analysis)
 add_executable(lifegraph src/main.cpp)
 target_link_libraries(lifegraph PRIVATE project)
 
+lifegraph_library(selection src/core/selection.cpp)
+
+lifegraph_library(core
+    src/core/analysis.cpp
+    src/core/execution.cpp
+    src/core/link.cpp
+    src/core/placement.cpp
+)
+target_include_directories(core SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(core PUBLIC selection)
+include(scripts/ClangTooling.cmake)
+if(TARGET Clang::Tooling)
+    lifegraph_library(core_frontend src/core/frontend.cpp)
+    target_link_libraries(core_frontend PRIVATE Clang::Tooling)
+    add_executable(lifegraph-core src/core_main.cpp)
+    target_compile_options(lifegraph-core PRIVATE -Wall -Wextra)
+    target_link_libraries(lifegraph-core PRIVATE core core_frontend)
+endif()
+# A previous build may have left an executable in the runtime directory.
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/core-enabled" CONTENT "$<TARGET_EXISTS:lifegraph-core>\n")
+
 lifegraph_library(memory
     src/memory/interpreter.cpp
     src/memory/optimizer.cpp
     src/memory/transfer.cpp
 )
 target_include_directories(memory SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(memory PRIVATE selection)
 add_executable(memory-analysis src/memory_main.cpp)
 target_link_libraries(memory-analysis PRIVATE memory)
 
@@ -93,6 +115,9 @@ if(BUILD_TESTING)
         add_test(NAME ${name} COMMAND ${name})
     endfunction()
 
+    native_test(test-selection tests/selection.cpp selection)
+    native_test(test-core tests/core.cpp core)
+    native_test(test-placement tests/placement.cpp core)
     native_test(test-plan tests/plan.cpp analysis)
     native_test(test-repair tests/repair.cpp analysis)
     native_test(test-memory-opt tests/memory_opt.cpp memory)

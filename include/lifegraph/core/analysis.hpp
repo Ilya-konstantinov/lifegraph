@@ -1,0 +1,38 @@
+#pragma once
+#include "lifegraph/core/ir.hpp"
+#include "lifegraph/core/placement.hpp"
+#include "lifegraph/core/selection.hpp"
+
+namespace lifegraph::core {
+enum class Status { Live, Conditional, Invalid, Maybe, Unknown };
+
+struct Observation {
+  std::string location, action, object;
+  bool live;
+  std::vector<std::string> path;
+  bool operator==(const Observation &) const = default;
+};
+struct Finding {
+  Status status = Status::Unknown;
+  std::string reason;
+  unsigned paths = 0; // representative terminal states and failures
+  unsigned states = 0, merged = 0;
+  std::vector<Observation> observations;
+  std::map<Slot, Sites> pointsTo;
+  Layouts layouts;
+  Conflicts conflicts;
+  Placement placement;
+};
+struct Result {
+  std::map<std::string, Finding> findings;
+  std::map<std::string, std::string> labels;
+  Constraints requirements;
+  Selection selection;
+  bool replayed = false;
+  std::string reason;
+};
+
+// An empty root selects every defined entry. The plan is scoped to these
+// entries.
+Result analyze(const Program &program, const std::string &root = {});
+} // namespace lifegraph::core

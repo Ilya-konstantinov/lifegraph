@@ -3,6 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ./build.sh
 ctest --test-dir build/cmake --output-on-failure
+if [[ $(<build/cmake/core-enabled) == 1 ]]; then
+    python3 tests/core.py
+fi
 
 run_tests() {
     local test
@@ -18,6 +21,9 @@ run_tests scan project_graph project_integration contracts ownership_schedule re
 run_tests region_project profile architecture_solver architecture_fields architecture_policy
 
 if [[ -x .deps/lean-4.12.0-linux/bin/lean ]] || command -v lean >/dev/null; then
+    if [[ $(<build/cmake/core-enabled) == 1 ]]; then
+        run_tests core_certificate
+    fi
     run_tests proofs manual_trace holds ownership ownership_interleave
     run_tests threads minimize ownership_patch
     run_tests architecture_lean buffer_lifetimes placement_lean automatic_inference

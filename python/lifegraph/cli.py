@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import PROJECT_DIR
-from .compdb import load_commands
+from .compdb import source_commands
 
 
 def argument_parser():
@@ -16,6 +16,11 @@ def argument_parser():
         description="Analyze C++ ownership, lifetimes and member destruction order. Pass Clang flags after --."
     )
     parser.add_argument("source", nargs="?", help="C++ source for single-file analysis")
+    parser.add_argument(
+        "--core",
+        action="store_true",
+        help="run the typed CFG ownership analyzer on SOURCE or --project BUILD",
+    )
     parser.add_argument(
         "--shared-type",
         action="append",
@@ -55,10 +60,12 @@ def argument_parser():
         "--project", metavar="BUILD", help="index the full compile_commands.json database"
     )
     parser.add_argument("--json", type=Path, help="write the index to a new file")
-    parser.add_argument("--jobs", type=int, default=2, help="parallel project workers (default: 2)")
+    parser.add_argument("--jobs", type=int, help="parallel project workers (default: 2)")
     parser.add_argument("--cache-dir", type=Path, help="override the project cache directory")
     parser.add_argument("--no-cache", action="store_true", help="disable cache reads and writes")
-    parser.add_argument("--root", help="class name, e.g. app::Engine")
+    parser.add_argument(
+        "--root", help="class name, e.g. app::Engine, or exact qualified function name with --core"
+    )
     parser.add_argument(
         "--flow",
         metavar="NAME",
@@ -91,6 +98,18 @@ def argument_parser():
 
 def configure(parser, args, has_flags):
     """Validate mutually exclusive modes and configure the native environment."""
+    for value in args.shared_type:
+        if not re.fullmatch(
+            r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", value, re.ASCII
+        ) or value.startswith("std::"):
+            parser.error("Invalid name for --shared-type " + value)
+    if args.core:
+        from .core import validate
+
+        validate(parser, args)
+        return
+    if args.jobs is None:
+        args.jobs = 2
     os.environ.pop("LIFEGRAPH_EVENTS", None)
     os.environ.pop("LIFEGRAPH_INFER", None)
     if args.synthesize:
@@ -128,15 +147,11 @@ def configure(parser, args, has_flags):
             parser.error(str(exc))
         args.shared_field.extend(args.contracts.get("shared_fields", []))
         os.environ["LIFEGRAPH_EVENTS"] = "1"
-    for kind, values in [("TYPE", args.shared_type), ("FIELD", args.shared_field)]:
-        for value in values:
-            if (
-                not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", value, re.ASCII)
-                or (kind == "FIELD" and "::" not in value)
-                or (kind == "TYPE" and value.startswith("std::"))
-            ):
-                parser.error("Invalid name for --shared-" + kind.lower() + " " + value)
-        os.environ["LIFEGRAPH_SHARED_" + kind] = ",".join(sorted(set(values)))
+    for value in args.shared_field:
+        if not re.fullmatch(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+", value, re.ASCII):
+            parser.error("Invalid name for --shared-field " + value)
+    os.environ["LIFEGRAPH_SHARED_TYPE"] = ",".join(sorted(set(args.shared_type)))
+    os.environ["LIFEGRAPH_SHARED_FIELD"] = ",".join(sorted(set(args.shared_field)))
     if args.trace:
         if (
             not args.prove
@@ -216,33 +231,27 @@ def system_flags():
 
 
 def run_sources(args, binary, flags, extra):
-    sources = [Path(s).resolve(strict=True) for s in [args.source, *args.with_tu]]
-    if len(set(sources)) != len(sources):
-        raise ValueError("Each source file may be specified only once")
+    commands = source_commands(args.source, args.with_tu, args.compdb)
+    primary = next(iter(commands))
+    cwd = commands[primary][0]
     if args.compdb:
-        commands = load_commands(args.compdb, sources)
-        args.source = str(sources[0])
+        args.source = str(primary)
         if args.dot:
             args.dot = os.path.abspath(args.dot)
-    else:
-        commands = {s: (Path.cwd(), []) for s in sources}
     argv = [str(binary), args.source, args.root, args.dot or ""]
-    for index, source in enumerate(sources):
-        cwd, build_flags = commands[source]
+    for index, (source, (directory, build_flags)) in enumerate(commands.items()):
         if index:
-            argv.extend(["--lifegraph-tu", str(source), str(cwd)])
+            argv.extend(["--lifegraph-tu", str(source), str(directory)])
         argv.extend(["-x", "c++", "-std=c++20", *build_flags, *extra, *flags])
     if args.prove:
         from lifegraph.formal.verify import verify
 
-        result = subprocess.run(
-            argv, cwd=commands[sources[0]][0], text=True, stdout=subprocess.PIPE
-        )
+        result = subprocess.run(argv, cwd=cwd, text=True, stdout=subprocess.PIPE)
         if result.returncode:
             print("[UNKNOWN] Could not extract a complete C++ model")
             return 3 if result.returncode == 3 else 2
         return verify(result.stdout, args.prove, args.certificate)
-    os.chdir(commands[sources[0]][0])
+    os.chdir(cwd)
     os.execv(binary, argv)
 
 
@@ -257,13 +266,17 @@ def main():
             from lifegraph.formal.trace import verify_file
 
             return verify_file(args.trace, args.prove, args.certificate)
+        if "--lifegraph-tu" in extra:
+            parser.error("Use --with-tu for additional source files")
+        if args.core:
+            from .core import run
+
+            return run(args, system_flags(), extra)
         binary = PROJECT_DIR / "build/lifegraph"
         if not binary.is_file():
             parser.error("Run ./build.sh first")
         if args.dot and os.path.lexists(args.dot):
             parser.error("DOT file already exists")
-        if "--lifegraph-tu" in extra:
-            parser.error("Use --with-tu for additional source files")
         flags = system_flags()
         if args.project:
             from lifegraph.project.pipeline import run

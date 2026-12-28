@@ -90,3 +90,13 @@ def command(source, matches):
     else:
         raise ValueError("Missing arguments or command")
     return cwd, parse_flags(words, cwd, source)
+
+
+def source_commands(source, additional, database):
+    """Keep the primary source first, including when using selected database entries."""
+    sources = [Path(s).resolve(strict=True) for s in [source, *additional]]
+    if len(set(sources)) != len(sources):
+        raise ValueError("Each source file may be specified only once")
+    if database:
+        return load_commands(database, sources)
+    return {s: (Path.cwd(), []) for s in sources}

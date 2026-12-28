@@ -22,6 +22,15 @@ cmake -S /path/to/project -B /path/to/project/build -DCMAKE_EXPORT_COMPILE_COMMA
 
 Use a new path for each output file. Run `./lifegraph --help` for the full CLI.
 
+## Typed ownership core
+
+The experimental [C++ core](docs/core.md) follows lifetimes through Clang control-flow graphs, checks simultaneous ownership changes and proposes storage reuse. It requires the LLVM and Clang C++ development files. The existing analysis modes remain available.
+
+```sh
+LIFEGRAPH_CORE=ON ./build.sh
+./lifegraph --core --project examples/core
+```
+
 ## Explore the examples
 
 | Goal | Command |
@@ -50,6 +59,7 @@ Lean certificates establish claims about the extracted model under its assumptio
 
 | Directory | Contents |
 | --- | --- |
+| [src/core/](src/core/) | Typed CFG, interprocedural execution, ownership constraints and arena placement |
 | [src/frontend/](src/frontend/) | libclang cursor traversal and field types |
 | [src/analysis/](src/analysis/) | Constructor summaries, dependencies, shutdown planning, flow analysis and trace extraction |
 | [src/project/](src/project/) | Per-function extraction passes and serialization of translation unit facts |

@@ -1,0 +1,4 @@
+[
+  {"directory": ".", "file": "client.cpp", "arguments": ["clang++", "-c", "client.cpp"]},
+  {"directory": ".", "file": "library.cpp", "arguments": ["clang++", "-c", "library.cpp"]}
+]

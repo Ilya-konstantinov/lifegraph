@@ -13,12 +13,16 @@ if [[ ! -f $header ]]; then
     mv "$header.tmp" "$header"
 fi
 
-options=()
-if [[ -n "${LIBCLANG:-}" ]]; then
-    options+=("-DLIBCLANG:FILEPATH=$LIBCLANG")
-else
-    options+=(-ULIBCLANG)
-fi
+options=("-DLIFEGRAPH_CORE:STRING=${LIFEGRAPH_CORE:-AUTO}")
+for variable in LIBCLANG LLVM_CONFIG CLANG_CPP_INCLUDE LLVM_INCLUDE LIBCLANG_CPP LIBLLVM; do
+    if [[ -n "${!variable:-}" ]]; then
+        type=FILEPATH
+        if [[ $variable == *_INCLUDE ]]; then type=PATH; fi
+        options+=("-D$variable:$type=${!variable}")
+    else
+        options+=("-U$variable")
+    fi
+done
 cmake -S . -B build/cmake "${options[@]}" \
     -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
     -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/build" \
