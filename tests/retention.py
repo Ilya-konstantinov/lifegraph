@@ -34,6 +34,9 @@ assert ring["proposal"]["weaken_fields"] == [
 ]
 assert states["orphan"]["proposal"]["central_owners"] == ["a", "b"]
 assert states["orphan"]["retained"] == ["a", "b"]
+cleanup = states["orphan"]["reclamation"]
+assert cleanup["strategy"] == "deferred_group", cleanup
+assert cleanup["verified"] and set(cleanup["reclaimed"]) == {"a", "b"}, cleanup
 assert states["detached"]["retained"] == ["saved"]
 assert not states["detached"]["survivors"]
 assert not states["cache"]["alive"]
@@ -70,7 +73,8 @@ void callback() { auto a=std::make_shared<N>(); auto f=[a]{}; }
 """)
     graph, states = analyze(source)
     assert not graph["repeated_shared_links"]
-    assert set(states) == {"weak", "cleared"}, states
+    assert set(states) == {"weak", "cleared", "alias"}, states
+    assert states["alias"]["owners"] == ["a", "a"]
     assert not states["weak"]["survivors"] and not states["weak"]["proposal"]
     assert not states["cleared"]["alive"] and not states["cleared"]["expired_weak"]
 print("Ownership cycles, pool retention, weak storage and unsupported effects passed")

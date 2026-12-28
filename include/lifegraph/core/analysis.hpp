@@ -2,6 +2,7 @@
 #include "lifegraph/core/ir.hpp"
 #include "lifegraph/core/placement.hpp"
 #include "lifegraph/core/selection.hpp"
+#include "lifegraph/graph/model.hpp"
 
 namespace lifegraph::core {
 enum class Status { Live, Conditional, Invalid, Maybe, Unknown };
@@ -16,15 +17,26 @@ struct Finding {
   Status status = Status::Unknown;
   std::string reason;
   unsigned paths = 0; // representative terminal states and failures
-  unsigned states = 0, merged = 0;
+  unsigned states = 0, merged = 0, mergedBlocks = 0;
   std::size_t maxAlternatives = 0, forgotten = 0;
   std::vector<Observation> observations;
   std::map<Slot, Sites> pointsTo;
   Layouts layouts;
   Conflicts conflicts;
   Placement placement;
+  std::vector<graph::Snapshot> outcomes, snapshots;
+  std::map<Slot, Sites> controls;
+  Sites inputFields, fieldsUsed, sharedStores;
+  Sites nonnullSuffices;
+};
+struct FieldPlan {
+  Sites weaken, entries, excluded, unresolved;
+  std::string reason = "No modeled strong cycle at exit", witness;
+  std::map<std::string, std::string> blocked;
+  std::size_t replays = 0;
 };
 struct Result {
+  FieldPlan fieldPlan, borrowPlan;
   std::map<std::string, Finding> findings;
   std::map<std::string, std::string> labels;
   Constraints requirements;

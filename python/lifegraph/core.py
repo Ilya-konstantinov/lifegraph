@@ -108,10 +108,23 @@ def display(report):
     counts = Counter(row["status"] for row in rows)
     summary = [f"functions {len(rows)}", *(f"{k} {v}" for k, v in sorted(counts.items()))]
     print("[CORE]", " · ".join(summary))
+    if len(rows) > 30:
+        reasons = Counter(
+            row["reason"].split(": ", 1)[-1].split(". Input fields", 1)[0]
+            for row in rows if row["status"] == "UNKNOWN"
+        )
+        for reason, count in reasons.most_common(5):
+            print(f"[UNKNOWN] {count} entries · {reason}")
     for row in rows:
         if len(rows) <= 30 or row["status"] in {"INVALID", "MAYBE"}:
             reason = row.get("reason")
             print(f"[{row['status']}] {row['name']}" + (f" · {reason}" if reason else ""))
+        if row.get("nonnull_suffices"):
+            print(f"  replay passed with non-null fields · {', '.join(row['nonnull_suffices'])}")
+            for required in row["nonnull_suffices"]:
+                field = required.rsplit("/", 1)[-1]
+                for ctor in report["constructors"].get(field, []):
+                    print(f"  constructor evidence · {ctor['kind']} · {ctor['location']}")
         layout = row.get("placement")
         if layout and layout["bytes"] < layout["baseline"]:
             print(
@@ -142,9 +155,42 @@ def display(report):
         ):
             if state[key]:
                 print(f"[REVIEW] {name} · {label} · {', '.join(state[key])}")
+        cleanup = state["reclamation"]
+        if cleanup["verified"] and cleanup["strategy"] == "deferred_group":
+            print(f"[REVIEW] {name} · deferred release · {', '.join(cleanup['deferred'])}")
+        elif cleanup["depth"] >= 2:
+            print(f"[CASCADE] {name} · {cleanup['depth']} rounds · width {cleanup['peak_width']}")
         proposal = state["proposal"]
         if proposal and proposal["status"] == "REVIEW":
             print(f"[REVIEW] {name} · {proposal['action']} · {', '.join(proposal['weaken_fields'])}")
+    for check in report["shutdown"]:
+        print(f"[{check['status'].upper()}] shutdown · {check['name']}" + (f" · {check['reason']}" if check["reason"] else ""))
+        if check.get("trace"):
+            print("  trace", " -> ".join(check["trace"]))
+        for first, second in check.get("repair", []):
+            print(f"  require {first} before {second}")
+    raw = report["borrow_plan"]
+    if raw["borrow"] or raw["unresolved"]:
+        print(
+            f"[{raw['status']}] field borrow · {len(raw['entries'])} entries · "
+            f"{len(raw['excluded'])} excluded · {raw['replays']} runs"
+        )
+        for field in raw["borrow"]:
+            print("  borrow", field)
+        print(raw["reason"])
+    fields = report["field_plan"]
+    for label, choice in (("borrow", raw), ("weaken", fields)):
+        if choice["unresolved"]:
+            for reason, count in Counter(choice["blocked"].values()).items():
+                print(f"[UNKNOWN] {label} · {count} unresolved fields · {reason}")
+    if fields["replays"] or fields["unresolved"]:
+        print(
+            f"[{fields['status']}] field replay · {fields['replays']} runs"
+            f" · {len(fields['entries'])} entries · {len(fields['excluded'])} excluded"
+        )
+        for field in fields["weaken"]:
+            print("  weaken and lock on read", field)
+        print(fields["reason"])
     plan = report["plan"]
     borrowed = plan.get("borrowed", [])
     print(f"[PLAN] {plan['status']} · proposed borrows {len(borrowed)}")

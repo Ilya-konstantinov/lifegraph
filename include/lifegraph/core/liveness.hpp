@@ -4,6 +4,10 @@
 
 namespace lifegraph::core {
 
+// Coarsest ordered bisimulation with distinct labels for effectful blocks.
+// Oversized graphs retain their original control points.
+std::map<BlockId, BlockId> controlClasses(const Function &function);
+
 using LiveSlots = std::map<BlockId, std::set<Slot>>;
 
 // Slots whose incoming value may be read before the next write, for every

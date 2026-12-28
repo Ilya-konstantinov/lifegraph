@@ -1,5 +1,6 @@
-#include "report.hpp"
+#include "lifegraph/graph/report.hpp"
 #include "lifegraph/core/link.hpp"
+#include "report.hpp"
 namespace lifegraph::app {
 
 using namespace lifegraph::core;
@@ -40,10 +41,23 @@ Json report(const Program &p, const Result &result) {
                     {"paths", finding.paths},
                     {"states", finding.states},
                     {"merged", finding.merged},
+                    {"merged_blocks", finding.mergedBlocks},
                     {"max_alternatives", finding.maxAlternatives},
                     {"forgotten", finding.forgotten},
                     {"observations", observations},
                     {"points_to", finding.pointsTo}});
+    auto &row = rows.back();
+    row["controls"] = finding.controls;
+    row["input_fields"] = finding.inputFields;
+    row["nonnull_suffices"] = finding.nonnullSuffices;
+    row["heap_outcomes"] = Json::array();
+    for (const auto &heap : finding.outcomes) {
+      auto value = graph::report(heap);
+      if (finding.status == Status::Unknown ||
+          finding.status == Status::Maybe || finding.status == Status::Invalid)
+        value["proposal"] = nullptr;
+      row["heap_outcomes"].push_back(std::move(value));
+    }
     if (finding.placement.checked) {
       const auto &layout = finding.placement;
       Json sizes = Json::object();
@@ -78,7 +92,21 @@ Json report(const Program &p, const Result &result) {
   Json functions = Json::array();
   for (const auto &[_, f] : p.functions)
     functions.push_back(encode(f));
+  auto encodePlan = [](const FieldPlan &fp, const std::string &key) {
+    Json fields = {{"status", fp.weaken.empty() ? "UNKNOWN" : "REVIEW"},
+                   {key, fp.weaken},
+                   {"reason", fp.reason},
+                   {"replays", fp.replays},
+                   {"entries", fp.entries},
+                   {"excluded", fp.excluded},
+                   {"unresolved", fp.unresolved},
+                   {"blocked", fp.blocked},
+                   {"rejected_entry", fp.witness}};
+    return fields;
+  };
   return {{"schema", "lifegraph.core.v1"},
+          {"field_plan", encodePlan(result.fieldPlan, "weaken")},
+          {"borrow_plan", encodePlan(result.borrowPlan, "borrow")},
           {"ir", std::move(functions)},
           {"functions", std::move(rows)},
           {"plan", std::move(plan)}};

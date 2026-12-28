@@ -1,5 +1,7 @@
 #include "lifegraph/core/domain.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <iostream>
 
@@ -55,6 +57,48 @@ static void renaming() {
   assert(canonical(a) != canonical(b));
 }
 
+static void fieldRenaming() {
+  std::array<unsigned, 4> ids{1, 2, 3, 4};
+  Disjunction d;
+  do {
+    Object a{"site", ids[0]}, b{"site", ids[1]}, c{"site", ids[2]},
+        dead{"site", ids[3]}, fixed{"site", 0};
+    Memory m;
+    auto &frame = m.frames.emplace_back();
+    frame.result = {{}, Kind::Shared, {}, a};
+    frame.slots["alias"] = {dead, Kind::Shared, {}, Object{}};
+    m.fields[a]["next"] = {dead, Kind::Shared, {}, b};
+    m.fields[b]["next"] = {c, Kind::Raw, {}};
+    m.fields[c]["back"] = {a, Kind::Raw, {}};
+    m.fields[fixed]["borrow"] = {dead, Kind::Raw, {}};
+    m.manual.insert(c);
+    m.external.insert(fixed);
+
+    auto key = canonical(m);
+    assert(canonical(key) == key);
+    auto &root = key.frames.front();
+    auto &alias = root.slots.at("alias");
+    assert(alias.control().empty() && !alias.object.empty());
+    auto &next = key.fields.at(root.result.control()).at("next");
+    assert(next.object == alias.object);
+    assert(key.fields.at(fixed).at("borrow").object == alias.object);
+    auto target = key.fields.at(next.control()).at("next").control();
+    assert(key.manual.contains(target) && !key.manual.contains(alias.object));
+    assert(key.fields.at(target).at("back").object == root.result.control());
+    d.join(m);
+    assert(d.size() == 1);
+    m.fields[a]["next"].managed = c;
+    assert(!d.contains(m));
+    m.fields[a]["next"].managed = b;
+    frame.slots.at("alias").managed.reset();
+    assert(!d.contains(m));
+    m.frames.clear();
+    m.fields.erase(fixed);
+    auto cycle = canonical(m);
+    assert(cycle.fields.size() == 3 && canonical(cycle) == cycle);
+  } while (std::next_permutation(ids.begin(), ids.end()));
+}
+
 static Disjunction subset(unsigned mask) {
   Disjunction d;
   for (unsigned i = 0; i < 4; ++i)
@@ -86,6 +130,7 @@ static void joins() {
 }
 int main() {
   renaming();
+  fieldRenaming();
   joins();
   std::cout
       << "Domain: 896 generation substitutions, 256 joins and overflow OK\n";

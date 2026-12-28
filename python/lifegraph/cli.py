@@ -17,6 +17,9 @@ def argument_parser():
     )
     parser.add_argument("source", nargs="?", help="C++ source for single-file analysis")
     parser.add_argument(
+        "--protocol", type=Path, metavar="FILE", help="check a JSON callback shutdown protocol"
+    )
+    parser.add_argument(
         "--core",
         action="store_true",
         help="run the typed CFG ownership analyzer on SOURCE or --project BUILD",
@@ -59,7 +62,7 @@ def argument_parser():
     parser.add_argument(
         "--project", metavar="BUILD", help="index the full compile_commands.json database"
     )
-    parser.add_argument("--json", type=Path, help="write the index to a new file")
+    parser.add_argument("--json", type=Path, help="write the report to a new file")
     parser.add_argument("--jobs", type=int, help="parallel project workers (default: 2)")
     parser.add_argument("--cache-dir", type=Path, help="override the project cache directory")
     parser.add_argument("--no-cache", action="store_true", help="disable cache reads and writes")
@@ -98,6 +101,15 @@ def argument_parser():
 
 def configure(parser, args, has_flags):
     """Validate mutually exclusive modes and configure the native environment."""
+    if args.protocol:
+        if has_flags or any(
+            key not in {"protocol", "json"} and value != parser.get_default(key)
+            for key, value in vars(args).items()
+        ):
+            parser.error("--protocol FILE accepts only --json FILE")
+        if args.json and os.path.lexists(args.json):
+            parser.error("JSON file already exists")
+        return
     for value in args.shared_type:
         if not re.fullmatch(
             r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*", value, re.ASCII
@@ -262,6 +274,10 @@ def main():
     configure(parser, args, split < len(sys.argv))
     extra = sys.argv[split + 1 :]
     try:
+        if args.protocol:
+            from .protocol import run
+
+            return run(args)
         if args.trace:
             from lifegraph.formal.trace import verify_file
 

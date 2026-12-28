@@ -22,12 +22,21 @@ template <class Node> void check(bool expectCycle) {
   std::cout << "owners left=" << left.use_count()
             << " right=" << right.use_count() << '\n';
   assert(left.expired() == !expectCycle && right.expired() == !expectCycle);
-  if (auto b = right.lock())
-    b->prev = nullptr;
+  if (auto b = right.lock()) {
+    if constexpr (std::is_pointer_v<decltype(b->prev)>)
+      b->prev = nullptr;
+    else
+      b->prev.reset();
+  }
   assert(left.expired() && right.expired());
 }
 int main() {
-  check<Assimp::Blender::CollectionChild>(true);
-  check<Assimp::Blender::GroupObject>(true);
+#ifdef NONOWNING_BACK_LINKS
+  constexpr bool cycle = false;
+#else
+  constexpr bool cycle = true;
+#endif
+  check<Assimp::Blender::CollectionChild>(cycle);
+  check<Assimp::Blender::GroupObject>(cycle);
   check<Assimp::Blender::Base>(false);
 }

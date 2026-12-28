@@ -27,6 +27,36 @@ struct Effects {
     read(x.src);
     write(x.dst);
   }
+  void operator()(const Weaken &x) const {
+    read(x.src);
+    write(x.dst);
+  }
+  void operator()(const Lock &x) const {
+    read(x.src);
+    write(x.dst);
+  }
+  void operator()(const Alias &x) const {
+    read(x.owner);
+    read(x.target);
+    write(x.dst);
+  }
+  void operator()(const FieldLoad &x) const {
+    read(x.base);
+    write(x.dst);
+  }
+  void operator()(const FieldStore &x) const {
+    read(x.base);
+    read(x.src);
+    if (x.kind == Kind::Unique)
+      write(x.src);
+  }
+  void operator()(const PoolOp &x) const {
+    read(x.pool);
+    if (x.action == PoolAction::Push)
+      read(x.value);
+    else if (x.action == PoolAction::Back)
+      write(x.value);
+  }
   void operator()(const Borrow &x) const {
     read(x.src);
     write(x.dst);
@@ -52,6 +82,33 @@ struct Effects {
 };
 
 } // namespace
+
+std::map<BlockId, BlockId> controlClasses(const Function &function) {
+  std::map<BlockId, BlockId> partition;
+  std::map<Slot, BlockId> tests;
+  for (const auto &[id, block] : function.blocks) {
+    // Preserve allocation sites, diagnostics and suspended call positions.
+    if (!block.instructions.empty() || function.blocks.size() > 512)
+      partition[id] = id;
+    else
+      partition[id] = tests.emplace(block.condition, id).first->second;
+  }
+  if (function.blocks.size() > 512)
+    return partition;
+  for (;;) {
+    std::map<std::vector<BlockId>, BlockId> classes;
+    auto refined = partition;
+    for (const auto &[id, block] : function.blocks) {
+      std::vector<BlockId> signature{partition.at(id)};
+      for (auto next : block.successors)
+        signature.push_back(partition.at(next));
+      refined[id] = classes.emplace(std::move(signature), id).first->second;
+    }
+    if (refined == partition)
+      return partition;
+    partition.swap(refined);
+  }
+}
 
 LiveSlots liveIn(const Function &function) {
   LiveSlots live, defined;

@@ -19,9 +19,24 @@ void collect(const Function &f, std::map<std::string, std::string> &labels) {
               if (!copies.emplace(op.dst, ins.location).second)
                 pinned.insert(op.dst);
               pinned.insert(op.src);
-            } else if constexpr (std::is_same_v<T, Transfer>) {
+            } else if constexpr (std::is_same_v<T, Transfer> ||
+                                 std::is_same_v<T, Weaken> ||
+                                 std::is_same_v<T, Lock>) {
               pinned.insert(op.dst);
               pinned.insert(op.src);
+            } else if constexpr (std::is_same_v<T, Alias>) {
+              pinned.insert(op.dst);
+              pinned.insert(op.owner);
+              pinned.insert(op.target);
+            } else if constexpr (std::is_same_v<T, FieldLoad>) {
+              pinned.insert(op.dst);
+              pinned.insert(op.base);
+            } else if constexpr (std::is_same_v<T, FieldStore>) {
+              pinned.insert(op.base);
+              pinned.insert(op.src);
+            } else if constexpr (std::is_same_v<T, PoolOp>) {
+              pinned.insert(op.pool);
+              pinned.insert(op.value);
             } else if constexpr (std::is_same_v<T, Call>) {
               pinned.insert(op.dst);
               pinned.insert(op.args.begin(), op.args.end());
@@ -79,8 +94,17 @@ Result analyze(const Program &program, const std::string &root) {
         replay.push_back(entry);
     } else
       blocked.insert(run.reached.begin(), run.reached.end());
+    auto &finding = run.finding;
+    if (finding.status == Status::Maybe && !finding.inputFields.empty()) {
+      auto proof = detail::execute(program, *entry, {}, {},
+                                   {.nonnull = finding.inputFields});
+      if (complete(proof.finding.status))
+        finding.nonnullSuffices = finding.inputFields;
+    }
     result.findings.emplace(entry->id, std::move(run.finding));
   }
+  result.fieldPlan = detail::planFields(program, result.findings);
+  result.borrowPlan = detail::planFields(program, result.findings, true);
   std::erase_if(result.labels,
                 [&](const auto &pair) { return !active.contains(pair.first); });
   for (const auto &key : blocked)

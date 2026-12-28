@@ -71,30 +71,38 @@ target_link_libraries(project PUBLIC analysis)
 add_executable(lifegraph src/main.cpp)
 target_link_libraries(lifegraph PRIVATE project)
 
-lifegraph_library(ownership_graph src/graph/analysis.cpp src/graph/rewrite.cpp)
+lifegraph_library(ownership_graph src/graph/analysis.cpp src/graph/rewrite.cpp src/graph/reclamation.cpp)
 lifegraph_library(graph_report src/graph/report.cpp)
 target_include_directories(graph_report SYSTEM PUBLIC "${JSON_INCLUDE}")
 target_link_libraries(graph_report PUBLIC ownership_graph)
+
+lifegraph_library(protocol src/graph/protocol.cpp)
+add_executable(lifegraph-protocol src/protocol_main.cpp)
+target_include_directories(lifegraph-protocol SYSTEM PRIVATE "${JSON_INCLUDE}")
+target_link_libraries(lifegraph-protocol PRIVATE protocol)
 
 lifegraph_library(selection src/core/selection.cpp)
 
 lifegraph_library(core
     src/core/analysis.cpp
+    src/core/field_plan.cpp
     src/core/domain.cpp
     src/core/liveness.cpp
     src/core/execution.cpp
+    src/core/snapshot.cpp
     src/core/link.cpp
     src/core/placement.cpp
 )
 target_include_directories(core SYSTEM PUBLIC "${JSON_INCLUDE}")
-target_link_libraries(core PUBLIC selection)
+target_link_libraries(core PUBLIC selection ownership_graph)
 include(scripts/ClangTooling.cmake)
 if(TARGET Clang::Tooling)
-    lifegraph_library(core_frontend src/core/frontend.cpp src/core/fields.cpp src/core/snapshot.cpp)
+    lifegraph_library(core_frontend src/core/frontend.cpp src/core/fields.cpp src/core/constructors.cpp src/core/shutdown.cpp)
+    target_include_directories(core_frontend SYSTEM PRIVATE "${JSON_INCLUDE}")
     target_link_libraries(core_frontend PRIVATE Clang::Tooling)
     add_executable(lifegraph-core src/core_main.cpp src/app/run.cpp src/app/report.cpp)
     target_compile_options(lifegraph-core PRIVATE -Wall -Wextra)
-    target_link_libraries(lifegraph-core PRIVATE core core_frontend graph_report)
+    target_link_libraries(lifegraph-core PRIVATE core core_frontend graph_report protocol)
 endif()
 # A previous build may have left an executable in the runtime directory.
 file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/core-enabled" CONTENT "$<TARGET_EXISTS:lifegraph-core>\n")
@@ -123,6 +131,8 @@ if(BUILD_TESTING)
     endfunction()
 
     native_test(test-graph tests/graph.cpp ownership_graph)
+    native_test(test-reclamation tests/reclamation.cpp ownership_graph)
+    native_test(test-protocol tests/protocol.cpp protocol)
     native_test(test-selection tests/selection.cpp selection)
     native_test(test-core tests/core.cpp core)
     native_test(test-liveness tests/liveness.cpp core)

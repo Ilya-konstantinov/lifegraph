@@ -30,7 +30,11 @@ The experimental [C++ core](docs/core.md) follows lifetimes through Clang contro
 LIFEGRAPH_CORE=ON ./build.sh
 ./lifegraph --core --project examples/core
 ./lifegraph --core examples/retention.cpp
+./lifegraph --core examples/shutdown.cpp
+./lifegraph --protocol examples/protocol.json
 ```
+
+The [shutdown example](docs/protocol.md) deliberately permits releasing a field while a callback is active. The last command prints a counterexample and exits with code 1. The retention example shows ownership cycles, release layers and alternative field changes. Check each plan's entry coverage and assumptions before changing source code.
 
 ## Explore the examples
 

@@ -12,16 +12,34 @@ const char *kindName(Kind kind) {
   switch (kind) {
   case Kind::Shared:
     return "shared";
+  case Kind::Weak:
+    return "weak";
   case Kind::Unique:
     return "unique";
   case Kind::Raw:
     return "raw";
+  case Kind::Pool:
+    return "pool";
   case Kind::Scalar:
     return "scalar";
   case Kind::Void:
     return "void";
   }
   throw std::invalid_argument("Invalid IR variable kind");
+}
+
+const char *actionName(PoolAction action) {
+  switch (action) {
+  case PoolAction::Push:
+    return "push";
+  case PoolAction::Clear:
+    return "clear";
+  case PoolAction::Pop:
+    return "pop";
+  case PoolAction::Back:
+    return "back";
+  }
+  throw std::invalid_argument("Invalid IR pool action");
 }
 
 struct EncodeOperation {
@@ -34,14 +52,49 @@ struct EncodeOperation {
   Json operator()(const Acquire &op) const {
     return {{"op", "acquire"}, {"dst", op.dst}, {"src", op.src}};
   }
+  Json operator()(const Weaken &op) const {
+    return {{"op", "weaken"}, {"dst", op.dst}, {"src", op.src}};
+  }
+  Json operator()(const Lock &op) const {
+    return {{"op", "lock"}, {"dst", op.dst}, {"src", op.src}};
+  }
+  Json operator()(const Alias &op) const {
+    return {{"op", "alias"},
+            {"dst", op.dst},
+            {"owner", op.owner},
+            {"target", op.target}};
+  }
+  Json operator()(const FieldLoad &op) const {
+    return {{"op", "field_load"},
+            {"dst", op.dst},
+            {"base", op.base},
+            {"field", op.field},
+            {"stored", kindName(op.stored)}};
+  }
+  Json operator()(const FieldStore &op) const {
+    return {{"op", "field_store"},
+            {"base", op.base},
+            {"field", op.field},
+            {"src", op.src},
+            {"kind", kindName(op.kind)}};
+  }
+  Json operator()(const PoolOp &op) const {
+    return {{"op", "pool"},
+            {"pool", op.pool},
+            {"action", actionName(op.action)},
+            {"value", op.value}};
+  }
   Json operator()(const Borrow &op) const {
-    return {{"op", "borrow"}, {"dst", op.dst}, {"src", op.src}};
+    return {{"op", "borrow"},
+            {"dst", op.dst},
+            {"src", op.src},
+            {"member", op.member}};
   }
   Json operator()(const Transfer &op) const {
     return {{"op", "transfer"}, {"dst", op.dst}, {"src", op.src}};
   }
   Json operator()(const Release &op) const {
-    return {{"op", "release"}, {"slot", op.slot}};
+    return {{"op", "release"}, {"slot", op.slot}, {"automatic", op.automatic}};
   }
   Json operator()(const Destroy &op) const {
     return {{"op", "destroy"}, {"slot", op.slot}};
@@ -79,6 +132,45 @@ struct Validator {
   void operator()(const Acquire &op) const {
     slot(op.dst);
     slot(op.src);
+  }
+  void operator()(const Weaken &op) const {
+    slot(op.dst);
+    slot(op.src);
+  }
+  void operator()(const Lock &op) const {
+    slot(op.dst);
+    slot(op.src);
+  }
+  void operator()(const Alias &op) const {
+    slot(op.dst);
+    slot(op.owner);
+    slot(op.target);
+  }
+  void operator()(const FieldLoad &op) const {
+    slot(op.dst);
+    slot(op.base);
+    if (op.field.empty())
+      reject("empty field ID");
+  }
+  void operator()(const FieldStore &op) const {
+    slot(op.base);
+    if (!op.src.empty())
+      slot(op.src);
+    if (op.field.empty() || op.kind == Kind::Void)
+      reject("invalid field store");
+    kindName(op.kind);
+  }
+  void operator()(const PoolOp &op) const {
+    slot(op.pool);
+    if (fn.slots.at(op.pool).kind != Kind::Pool)
+      reject("expected pool slot");
+    actionName(op.action);
+    if (op.action == PoolAction::Push || op.action == PoolAction::Back) {
+      slot(op.value);
+      if (fn.slots.at(op.value).kind != Kind::Shared)
+        reject("expected shared pool value");
+    } else if (!op.value.empty())
+      reject("unexpected pool value");
   }
   void operator()(const Borrow &op) const {
     slot(op.dst);
@@ -149,7 +241,9 @@ struct Validator {
 nlohmann::json encode(const Function &function) {
   Json slots = Json::object();
   for (const auto &[id, variable] : function.slots)
-    slots[id] = {{"name", variable.name}, {"kind", kindName(variable.kind)}};
+    slots[id] = {{"name", variable.name},
+                 {"kind", kindName(variable.kind)},
+                 {"root", variable.root}};
 
   Json blocks = Json::array();
   for (const auto &[id, block] : function.blocks) {

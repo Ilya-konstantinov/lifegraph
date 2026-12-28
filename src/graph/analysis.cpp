@@ -1,4 +1,5 @@
 #include "lifegraph/graph/analysis.hpp"
+#include "lifegraph/graph/prune.hpp"
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -64,32 +65,6 @@ struct Network {
   }
 };
 
-// Greatest fixed point of external support or at least one live predecessor.
-Nodes prune(const Nodes &objects, const Network &strong,
-            const std::vector<std::string> &owners) {
-  std::map<std::string, size_t> counts;
-  for (const auto &v : objects)
-    counts[v] = 0;
-  for (const auto &[v, in] : strong.reverse)
-    counts.at(v) = in.size();
-  for (const auto &v : owners)
-    ++counts.at(v);
-  Nodes remaining = objects;
-  std::vector<std::string> pending;
-  for (const auto &[v, n] : counts)
-    if (!n)
-      pending.push_back(v);
-  while (!pending.empty()) {
-    auto v = pending.back();
-    pending.pop_back();
-    remaining.erase(v);
-    if (auto it = strong.forward.find(v); it != strong.forward.end())
-      for (const auto &u : it->second)
-        if (!--counts.at(u))
-          pending.push_back(u);
-  }
-  return remaining;
-}
 } // namespace
 
 Topology topology(const std::vector<Edge> &edges) {
@@ -129,7 +104,8 @@ Lifetime evaluate(const Snapshot &s) {
     logical.add(e);
   }
   Lifetime result;
-  result.alive = prune(objects, strong, s.owners);
+  result.alive = supported(objects, strong.forward,
+                           Nodes(s.owners.begin(), s.owners.end()));
   Nodes weak(s.weakObservers.begin(), s.weakObservers.end());
   for (const auto &edge : s.edges)
     if (edge.relation == Relation::Weak && result.alive.contains(edge.source))
@@ -144,7 +120,7 @@ Lifetime evaluate(const Snapshot &s) {
     if (result.expiredWeak.contains(v))
       result.possibleStorageRetention.insert(v);
   }
-  result.survivors = prune(objects, strong, {});
+  result.survivors = supported(objects, strong.forward, {});
   result.cycles = strong.cycles();
   auto pending = s.roots;
   while (!pending.empty()) {

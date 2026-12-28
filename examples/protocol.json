@@ -1,0 +1,18 @@
+{
+  "events": [
+    {"id": "enter", "kind": "begin", "callback": "tick", "uses": ["cache"]},
+    {"id": "leave", "kind": "end", "callback": "tick"},
+    {"id": "disconnect", "kind": "unsubscribe"},
+    {"id": "join", "kind": "drain"},
+    {"id": "drop_cache", "kind": "destroy_field", "field": "cache"},
+    {"id": "finish", "kind": "destroy"},
+    {"id": "free", "kind": "release"}
+  ],
+  "before": [
+    ["disconnect", "join"],
+    ["disconnect", "drop_cache"],
+    ["join", "finish"],
+    ["drop_cache", "finish"],
+    ["finish", "free"]
+  ]
+}

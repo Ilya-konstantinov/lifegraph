@@ -1,5 +1,7 @@
 #include "execution.hpp"
 #include "lifegraph/core/liveness.hpp"
+#include "lifegraph/graph/prune.hpp"
+#include "snapshot.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -37,6 +39,9 @@ struct Frame {
 struct State {
   std::vector<Frame> stack;
   Objects manual, external;
+  Fields fields;
+  bool touched = false;
+  std::optional<graph::Snapshot> beforeCleanup;
   std::vector<std::string> path;
   unsigned allocations = 0;
   Frame &frame() { return stack.back(); }
@@ -64,6 +69,7 @@ bool cyclic(const Function &f, BlockId start) {
 class Engine {
   const Program &program;
   const Sites &candidates, &borrowed;
+  const Policy &policy;
   Run out;
   std::string location;
   unsigned steps = 0, splits = 0, failures = 0;
@@ -71,14 +77,22 @@ class Engine {
   std::vector<State> pending;
   std::map<Control, Disjunction> reached;
   std::map<const Function *, LiveSlots> liveness;
+  std::map<const Function *, std::map<BlockId, BlockId>> classes;
   std::map<BlockId, bool> repeats;
   std::size_t stateCells = 0;
+  std::map<std::string, std::string> names;
+  std::set<std::string> coallocated;
 
   bool discover(State &s) {
     auto &active = s.frame();
     auto [info, first] = liveness.try_emplace(active.fn);
-    if (first)
+    if (first) {
       info->second = liveIn(*active.fn);
+      const auto &ids =
+          classes.emplace(active.fn, controlClasses(*active.fn)).first->second;
+      for (auto [id, representative] : ids)
+        out.finding.mergedBlocks += id != representative;
+    }
     const auto &needed = info->second.at(active.block);
     // Keep owners until their explicit release. Suspended callers retain
     // all values. Dropping a pointer must never erase a manual allocation.
@@ -86,16 +100,20 @@ class Engine {
         std::erase_if(active.values, [&](const auto &binding) {
           return active.kind(binding.first) == Kind::Raw &&
                  binding.second.kind == Kind::Raw &&
+                 !active.fn->slots.at(binding.first).root &&
                  !needed.contains(binding.first);
         });
 
     Control control;
-    Memory heap{{}, s.manual, s.external};
+    Memory heap{{}, s.manual, s.external, s.fields};
+    for (const auto &[_, members] : s.fields)
+      stateCells += 1 + members.size();
     stateCells += s.manual.size() + s.external.size();
     for (const auto &f : s.stack) {
       stateCells += 1 + f.values.size();
       require(stateCells <= 100000, "state budget");
-      control.push_back({f.fn->id, f.block, f.next, f.destination});
+      control.push_back(
+          {f.fn->id, classes.at(f.fn).at(f.block), f.next, f.destination});
       heap.frames.push_back({f.values, f.result});
     }
     auto &domain = reached[control];
@@ -117,12 +135,12 @@ class Engine {
     fixed.insert(s.external.begin(), s.external.end());
     std::map<Object, Sites> optional;
     auto visit = [&](const Value &v) {
-      if (v.object.empty() || !owner(v.kind))
+      if (v.control().empty() || (!owner(v.kind) && v.kind != Kind::Pool))
         return;
       if (v.candidate.empty())
-        fixed.insert(v.object);
+        fixed.insert(v.control());
       else
-        optional[v.object].insert(v.candidate);
+        optional[v.control()].insert(v.candidate);
     };
     for (const auto &f : s.stack) {
       for (const auto &[_, v] : f.values)
@@ -134,10 +152,34 @@ class Engine {
         out.requirements.insert(sites);
       fixed.insert(obj);
     }
-    return fixed;
+    if (s.fields.empty())
+      return fixed;
+    Objects objects = fixed;
+    std::map<Object, std::vector<Object>> edges;
+    for (const auto &[obj, members] : s.fields) {
+      objects.insert(obj);
+      for (const auto &[_, v] : members) {
+        if (!owner(v.kind) || v.control().empty())
+          continue;
+        objects.insert(v.control());
+        edges[obj].push_back(v.control());
+      }
+    }
+    return graph::supported(std::move(objects), edges, fixed);
   }
-  void checkpoint(const State &s) {
+  void checkpoint(State &s) {
     auto objects = live(s, true);
+    std::erase_if(s.fields, [&](const auto &item) {
+      return !objects.contains(item.first);
+    });
+    for (const auto &[_, members] : s.fields) {
+      cells += members.size();
+      if (!policy.rawFields.empty())
+        for (const auto &[field, v] : members)
+          if (policy.rawFields.contains(field) && !v.object.empty())
+            require(objects.contains(v.object),
+                    "borrowed field outlives target");
+    }
     cells += objects.size() + 1;
     require(cells <= 100000, "snapshot budget exhausted");
     out.timeline.push_back({location, std::move(objects)});
@@ -146,7 +188,10 @@ class Engine {
     if (dst.empty())
       return;
     if (!v.object.empty() && s.stack.size() == 1)
-      out.finding.pointsTo[dst].insert(v.object.label());
+      out.finding.pointsTo[dst].insert(v.address());
+    if (s.stack.size() == 1 && (owner(v.kind) || v.kind == Kind::Weak) &&
+        !v.control().empty())
+      out.finding.controls[dst].insert(v.control().label());
     s.frame().values[dst] = std::move(v);
   }
   void observe(State &s, const Object &object, const std::string &action,
@@ -161,12 +206,16 @@ class Engine {
   }
   void apply(State &s, const Allocate &x) {
     auto k = s.frame().kind(x.dst);
-    require(owner(k) || k == Kind::Raw, "allocation destination");
+    require(owner(k) || k == Kind::Raw || k == Kind::Pool,
+            "allocation destination");
     const auto &f = s.frame();
     auto origin =
         location + "@" +
         site(*f.fn, std::to_string(f.block) + "." + std::to_string(f.next));
     Object id{origin, ++s.allocations};
+    names[origin] = f.fn->slots.at(x.dst).name;
+    if (k == Kind::Shared)
+      coallocated.insert(origin);
     if (k == Kind::Raw) {
       if (s.stack.size() == 1 && x.size && x.alignment &&
           f.fn->result != Kind::Raw) {
@@ -200,12 +249,172 @@ class Engine {
     }
     write(s, x.dst, std::move(v));
   }
+  void apply(State &s, const PoolOp &x) {
+    auto pool = s.frame().read(x.pool);
+    require(pool.kind == Kind::Pool && !pool.object.empty(), "invalid pool");
+    auto &elements = s.fields[pool.object];
+    s.touched = true;
+    if (x.action == PoolAction::Push) {
+      auto value = s.frame().read(x.value);
+      require(value.kind == Kind::Shared, "invalid pool element");
+      value.candidate.clear();
+      elements.emplace(std::to_string(elements.size()), std::move(value));
+    } else if (x.action == PoolAction::Clear)
+      elements.clear();
+    else {
+      observe(s, pool.object, "pool element", !elements.empty());
+      if (elements.empty())
+        return;
+      auto key = std::to_string(elements.size() - 1);
+      if (x.action == PoolAction::Pop)
+        elements.erase(key);
+      else {
+        require(s.frame().kind(x.value) == Kind::Shared,
+                "invalid pool destination");
+        write(s, x.value, elements.at(key));
+      }
+    }
+  }
+  void apply(State &s, const Alias &x) {
+    auto ownerValue = s.frame().read(x.owner);
+    auto target = s.frame().read(x.target);
+    require(ownerValue.kind == Kind::Shared && target.kind == Kind::Raw &&
+                s.frame().kind(x.dst) == Kind::Shared,
+            "invalid alias constructor");
+    write(
+        s, x.dst,
+        {target.object, Kind::Shared, {}, ownerValue.control(), target.member});
+  }
+  void apply(State &s, const Weaken &x) {
+    auto v = s.frame().read(x.src);
+    require((v.kind == Kind::Shared || v.kind == Kind::Weak) &&
+                s.frame().kind(x.dst) == Kind::Weak,
+            "invalid weak conversion");
+    v.kind = Kind::Weak;
+    v.candidate.clear();
+    write(s, x.dst, v);
+  }
+  void apply(State &s, const Lock &x) {
+    auto v = s.frame().read(x.src);
+    require(v.kind == Kind::Weak && s.frame().kind(x.dst) == Kind::Shared,
+            "invalid weak promotion");
+    if (!live(s).contains(v.control()))
+      v = {};
+    v.kind = Kind::Shared;
+    write(s, x.dst, v);
+  }
+  Object base(State &s, const Slot &slot) {
+    auto v = s.frame().read(slot);
+    require(owner(v.kind) || v.kind == Kind::Raw, "invalid field base");
+    observe(s, v.object, "field access", live(s).contains(v.object));
+    require(v.member.empty(), "subobject is not a record base");
+    s.touched = true;
+    return v.object;
+  }
+  bool incoming(const Object &obj) const {
+    return obj.site.starts_with("argument:") || obj.site.starts_with("input:");
+  }
+  void apply(State &s, const FieldLoad &x) {
+    out.finding.fieldsUsed.insert(x.field);
+    auto obj = base(s, x.base);
+    if (s.failed)
+      return;
+    auto k = s.frame().kind(x.dst);
+    require(owner(k) || k == Kind::Weak || k == Kind::Raw,
+            "unsupported field load");
+    if (policy.rawFields.contains(x.field))
+      require(k == Kind::Raw && !incoming(obj),
+              "owner API required by field read");
+    auto &fields = s.fields[obj];
+    if (!fields.contains(x.field)) {
+      if (incoming(obj)) {
+        auto stored = x.stored == Kind::Void ? k : x.stored;
+        require(k != Kind::Weak && k != Kind::Unique,
+                "unknown incoming handle state");
+        require(obj.site.size() + x.field.size() < 2048, "input field depth");
+        require(!policy.weakFields.contains(x.field),
+                "unmodeled incoming weak field");
+        // Split once per (object,field). Repeated reads observe the same
+        // alternative until a modeled update. No inferred aliases between
+        // distinct input fields or arguments.
+        Object target{"input:" + std::to_string(obj.site.size()) + ":" +
+                      obj.site + "/" + x.field};
+        out.finding.inputFields.insert(target.site);
+        if (!policy.nonnull.contains(target.site)) {
+          require(++splits <= 2048, "input field budget");
+          State empty = s;
+          empty.fields[obj][x.field] = {{}, stored, {}};
+          empty.path.push_back(target.site + " empty");
+          write(empty, x.dst, {{}, k, {}});
+          checkpoint(empty);
+          out.observable.push_back(out.timeline.back());
+          pending.push_back(std::move(empty));
+        }
+        s.path.push_back(target.site + " live");
+        fields[x.field] = {target, stored, {}};
+        if (stored == Kind::Raw)
+          s.external.insert(target);
+        write(s, x.dst, {target, k, {}});
+        return;
+      }
+      require(!s.manual.contains(obj), "unknown initial field");
+      write(s, x.dst, {{}, k, {}});
+      return;
+    }
+    auto v = fields.at(x.field);
+    if (policy.weakFields.contains(x.field) && v.kind == Kind::Weak &&
+        (k == Kind::Shared || k == Kind::Raw)) {
+      if (!live(s).contains(v.control()))
+        v = {};
+      v.kind = Kind::Shared;
+    }
+    if (v.kind == Kind::Unique) {
+      if (k == Kind::Raw)
+        v.kind = Kind::Raw;
+      else if (k == Kind::Unique)
+        fields.at(x.field) = {{}, Kind::Unique, {}};
+    }
+    if (v.kind == Kind::Shared && k == Kind::Raw)
+      v = {v.object, Kind::Raw, {}, std::nullopt, v.member};
+    require(v.kind == k, "field load kind mismatch");
+    write(s, x.dst, v);
+  }
+  void apply(State &s, const FieldStore &x) {
+    out.finding.fieldsUsed.insert(x.field);
+    auto obj = base(s, x.base);
+    if (s.failed)
+      return;
+    require(!incoming(obj), "unknown prior field release");
+    require(owner(x.kind) || x.kind == Kind::Weak || x.kind == Kind::Raw,
+            "unsupported field store");
+    Value v{{}, x.kind, {}};
+    if (!x.src.empty())
+      v = s.frame().read(x.src);
+    require(v.kind == x.kind, "field store kind mismatch");
+    if (x.kind == Kind::Unique && !x.src.empty())
+      write(s, x.src, {{}, Kind::Unique, {}});
+    v.candidate.clear();
+    if (v.kind == Kind::Shared && !v.control().empty())
+      out.finding.sharedStores.insert(x.field);
+    if (policy.rawFields.contains(x.field) && v.kind == Kind::Shared) {
+      require(!v.managed, "indirect owner identity");
+      v.kind = Kind::Raw;
+    }
+    if (policy.weakFields.contains(x.field) && v.kind == Kind::Shared)
+      v.kind = Kind::Weak;
+    s.fields[obj][x.field] = std::move(v);
+  }
   void apply(State &s, const Borrow &x) {
     auto v = s.frame().read(x.src);
     require(s.frame().kind(x.dst) == Kind::Raw &&
                 (owner(v.kind) || v.kind == Kind::Raw),
             "invalid borrow");
-    write(s, x.dst, {v.object, Kind::Raw, {}});
+    write(s, x.dst,
+          {v.object,
+           Kind::Raw,
+           {},
+           std::nullopt,
+           x.member.empty() ? v.member : x.member});
   }
   void apply(State &s, const Transfer &x) {
     auto v = s.frame().read(x.src);
@@ -221,7 +430,8 @@ class Engine {
     auto v = s.frame().read(x.slot);
     if (v.object.empty())
       return;
-    require(v.kind == Kind::Raw && !s.external.contains(v.object),
+    require(v.kind == Kind::Raw && v.member.empty() &&
+                !s.external.contains(v.object),
             "delete of external storage");
     observe(s, v.object, "delete", s.manual.erase(v.object) != 0);
   }
@@ -250,8 +460,7 @@ class Engine {
     auto it = program.functions.find(x.callee);
     require(it != program.functions.end(), "missing definition: " + x.callee);
     const auto &fn = it->second;
-    for (const auto &frame : s.stack)
-      require(frame.fn != &fn, "recursive call");
+
     require(x.args.size() == fn.params.size(), "argument count");
     Frame child(fn);
     child.destination = x.dst;
@@ -264,8 +473,9 @@ class Engine {
       }
       require(!x.args[i].empty(), "missing handle argument");
       auto v = s.frame().read(x.args[i]);
-      require(k == v.kind && k != Kind::Unique,
-              "unsupported parameter transfer");
+      require(k == v.kind && k != Kind::Pool, "unsupported parameter transfer");
+      if (k == Kind::Unique)
+        write(s, x.args[i], {{}, k, {}});
       v.candidate.clear();
       child.values[param] = v;
     }
@@ -276,7 +486,10 @@ class Engine {
   void finish(State &s) {
     auto &frame = s.frame();
     auto v = frame.result;
-    if (owner(frame.fn->result) || frame.fn->result == Kind::Raw)
+    auto *fn = frame.fn;
+    out.returns.push_back(v);
+    if (owner(frame.fn->result) || frame.fn->result == Kind::Raw ||
+        frame.fn->result == Kind::Weak)
       require(v.kind == frame.fn->result, "missing return");
     auto dst = frame.destination;
     auto pathBase = frame.pathBase;
@@ -290,6 +503,21 @@ class Engine {
       s.path.resize(pathBase);
       checkpoint(s);
       return;
+    }
+    // A returned owner escapes the entry and protects its entire strong
+    // closure.
+    if (owner(v.kind) && !v.control().empty())
+      s.external.insert(v.control());
+    if (s.beforeCleanup)
+      out.finding.snapshots.push_back(std::move(*s.beforeCleanup));
+    if (s.touched) {
+      checkpoint(s);
+      for (const auto &[_, members] : s.fields)
+        for (const auto &[key, val] : members)
+          require(!policy.rawFields.contains(key) || val.object.empty(),
+                  "borrowed field escapes entry");
+      out.finding.outcomes.push_back(snapshot(*fn, {}, v, s.fields, s.manual,
+                                              s.external, names, coallocated));
     }
     if (v.kind == Kind::Raw && !v.object.empty()) {
       observe(s, v.object, "return raw", live(s).contains(v.object));
@@ -316,8 +544,21 @@ class Engine {
       if (f.next < b.instructions.size()) {
         const auto &ins = b.instructions[f.next++];
         location = ins.location;
+        if (s.stack.size() == 1) {
+          const auto *r = std::get_if<Release>(&ins.op);
+          if (!r || !r->automatic)
+            s.beforeCleanup.reset();
+          else if (!s.beforeCleanup && s.allocations) {
+            auto view = snapshot(*f.fn, f.values, f.result, s.fields, s.manual,
+                                 s.external, names, coallocated);
+            cells += 1 + view.objects.size() + view.edges.size();
+            s.beforeCleanup = std::move(view);
+          }
+        }
         std::visit([&](const auto &op) { apply(s, op); }, ins.op);
         checkpoint(s);
+        if (!s.beforeCleanup)
+          out.observable.push_back(out.timeline.back());
         continue;
       }
       location = f.fn->location;
@@ -342,14 +583,19 @@ class Engine {
   }
 
 public:
-  Engine(const Program &p, const Sites &opts, const Sites &removed)
-      : program(p), candidates(opts), borrowed(removed) {}
+  Engine(const Program &p, const Sites &opts, const Sites &removed,
+         const Policy &changes)
+      : program(p), candidates(opts), borrowed(removed), policy(changes) {}
   Run run(const Function &entry) {
     State initial;
     initial.stack.emplace_back(entry);
     initial.path.push_back(entry.name);
     bool conditional = false;
     for (const auto &param : entry.params) {
+      if (initial.frame().kind(param) == Kind::Weak) {
+        out.finding.reason = "unknown weak argument lifetime";
+        return std::move(out);
+      }
       auto k = initial.frame().kind(param);
       Object obj;
       if (k != Kind::Scalar) {
@@ -381,12 +627,15 @@ public:
       out.finding.status = Status::Unknown;
       out.finding.reason = location + ": " + e.what();
     }
+    if (!out.finding.inputFields.empty())
+      out.finding.reason += ". Input fields are null or distinct live targets. "
+                            "Raw inputs stay externally live.";
     return std::move(out);
   }
 };
 } // namespace
 Run execute(const Program &p, const Function &entry, const Sites &opts,
-            const Sites &removed) {
-  return Engine(p, opts, removed).run(entry);
+            const Sites &removed, const Policy &changes) {
+  return Engine(p, opts, removed, changes).run(entry);
 }
 } // namespace lifegraph::core::detail

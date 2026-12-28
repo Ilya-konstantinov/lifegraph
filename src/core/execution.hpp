@@ -13,8 +13,15 @@ struct Run {
   Constraints requirements;
   std::vector<Checkpoint> timeline;
   Sites reached;
+  std::vector<Checkpoint> observable;
+  std::vector<domain::Value> returns;
 };
 std::string site(const Function &, const Slot &);
+struct Policy {
+  Sites weakFields = {}, nonnull = {}, rawFields = {};
+};
 Run execute(const Program &, const Function &, const Sites &candidates,
-            const Sites &borrowed);
+            const Sites &borrowed, const Policy &policy = {});
+FieldPlan planFields(const Program &, const std::map<std::string, Finding> &,
+                     bool raw = false);
 } // namespace lifegraph::core::detail

@@ -54,7 +54,57 @@ static void graphs() {
   }
 }
 
+// Independent oracle: a pair is distinguishable iff synchronized traversal
+// can reach a mismatching test, instruction site or successor count.
+static bool distinguish(const Function &f, BlockId x, BlockId y) {
+  std::set<std::pair<BlockId, BlockId>> seen;
+  std::vector<std::pair<BlockId, BlockId>> todo{{x, y}};
+  while (!todo.empty()) {
+    auto [i, j] = todo.back();
+    todo.pop_back();
+    if (i == j || !seen.emplace(i, j).second)
+      continue;
+    const auto &a = f.blocks.at(i), &b = f.blocks.at(j);
+    if (!a.instructions.empty() || !b.instructions.empty() ||
+        a.condition != b.condition ||
+        a.successors.size() != b.successors.size())
+      return true;
+    for (unsigned k = 0; k < a.successors.size(); ++k)
+      todo.emplace_back(a.successors[k], b.successors[k]);
+  }
+  return false;
+}
+
+static void orderedGraphs() {
+  for (unsigned graph = 0; graph < 729; ++graph)
+    for (unsigned labels = 0; labels < 8; ++labels) {
+      auto code = graph;
+      Function f;
+      for (BlockId i = 0; i < 3; ++i) {
+        auto &b = f.blocks[i];
+        b.successors = {code % 3, code / 3 % 3};
+        code /= 9;
+        if (labels & (1u << i))
+          b.condition = "p";
+      }
+      const auto classes = controlClasses(f);
+      for (BlockId i = 0; i < 3; ++i)
+        for (BlockId j = i + 1; j < 3; ++j)
+          assert((classes.at(i) != classes.at(j)) == distinguish(f, i, j));
+    }
+  Function f;
+  f.blocks[0].instructions =
+      f.blocks[1].instructions = {{"same", Allocate{"a"}}};
+  f.blocks[2].successors = {0};
+  f.blocks[3].successors = {1};
+  f.blocks[4].successors = {0};
+  f.blocks[5] = {};
+  auto c = controlClasses(f);
+  assert(c.at(2) != c.at(3) && c.at(2) == c.at(4) && c.at(2) != c.at(5));
+}
+
 int main() {
+  orderedGraphs();
   graphs();
   Function f;
   for (auto id : {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"})

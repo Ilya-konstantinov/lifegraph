@@ -2,6 +2,7 @@
 #include "lifegraph/core/ir.hpp"
 #include <compare>
 #include <cstddef>
+#include <optional>
 
 namespace lifegraph::core::domain {
 
@@ -20,8 +21,17 @@ struct Value {
   Object object;
   Kind kind = Kind::Void;
   std::string candidate;
+  // Aliasing handles can designate an address independently of ownership.
+  // An engaged, empty Object explicitly denotes an absent owner.
+  std::optional<Object> managed = std::nullopt;
+  std::string member = {};
+  std::string address() const {
+    return member.empty() ? object.label() : object.label() + "." + member;
+  }
+  Object control() const { return managed.value_or(object); }
   auto operator<=>(const Value &) const = default;
 };
+using Fields = std::map<Object, std::map<std::string, Value>>;
 struct Position {
   std::string function;
   BlockId block;
@@ -39,11 +49,12 @@ struct Environment {
 struct Memory {
   std::vector<Environment> frames;
   Objects manual, external;
+  Fields fields;
   auto operator<=>(const Memory &) const = default;
 };
 
-// Quotient by site-preserving bijections of generation names. Traversal
-// follows declaration identities, never the numerical order of raw addresses.
+// Normalize generation names by following declarations and named fields.
+// Disconnected heap components may retain distinct representatives.
 Memory canonical(Memory memory);
 
 enum class Change { Covered, Added, Overflow };

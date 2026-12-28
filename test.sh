@@ -3,10 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ./build.sh
 ctest --test-dir build/cmake --output-on-failure
+python3 tests/protocol.py
 if [[ $(<build/cmake/core-enabled) == 1 ]]; then
     python3 tests/core.py
     python3 tests/domain.py
     python3 tests/retention.py
+    python3 tests/heap.py
+    python3 tests/transfers.py
+    python3 tests/field_plan.py
+    python3 tests/constructors.py
+    python3 tests/shutdown.py
 fi
 
 run_tests() {
@@ -27,6 +33,7 @@ if [[ -x .deps/lean-4.12.0-linux/bin/lean ]] || command -v lean >/dev/null; then
     if [[ ! -x "$lean" ]]; then lean=lean; fi
     "$lean" formal/Domain.lean
     "$lean" formal/Reachability.lean
+    "$lean" formal/Protocol.lean
     if [[ $(<build/cmake/core-enabled) == 1 ]]; then
         run_tests core_certificate
     fi
